@@ -1481,7 +1481,7 @@ providers:
 
 `catalog_provider` accepts a Hermes provider id (`deepseek`, `anthropic`, `openai`, …) or a models.dev id. It affects metadata lookups only — requests still go to your `api` URL with your credentials — and an explicit `model_overrides` entry for the same model still wins.
 
-**Fast mode through a proxy (`capabilities.fast_mode`).** Set this to `true` on a trusted endpoint that forwards the usual per-model Fast parameters, including Anthropic `speed`. For a custom Responses endpoint with a versioned Codex-style catalog, set it to `catalog` to offer only the tiers advertised for the selected model. Both modes are off by default. See [Fast Mode](../user-guide/configuration.md#fast-mode).
+**Fast mode through a proxy (`capabilities.fast_mode`).** A saved custom provider with `transport: responses` discovers its speed tiers by default. It offers only tiers the endpoint’s versioned Codex-style `/models` catalog advertises for the selected model; discovery never selects a paid tier. Set `fast_mode: false` to turn it off. `discover_models: false` also disables automatic discovery unless you set `fast_mode: catalog` explicitly. Set `fast_mode: true` only on a trusted saved endpoint that forwards the usual Fast parameters, including Anthropic `speed`. Unconfigured routes do not get automatic discovery. See [Fast Mode](../user-guide/configuration.md#fast-mode).
 
 Switch between them mid-session with the triple syntax:
 

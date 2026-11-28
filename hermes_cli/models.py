@@ -1262,9 +1262,9 @@ def model_supports_ultrafast(model_id: Optional[str]) -> bool:
 def resolve_fast_mode_overrides(
     model_id: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
     tier: Optional[str] = None, api_mode: Optional[str] = None, access_token: Any = None,
-    config: Optional[dict[str, Any]] = None,
+    config: Optional[dict[str, Any]] = None, catalog_probe: bool = True,
 ) -> dict[str, Any] | None:
-    """Return only the requested tier when this model and route offer it."""
+    """Return the requested route tier, using only fresh cached automatic offers if probing is disabled."""
     from agent.codex_service_tiers import custom_catalog_tiers
     from hermes_cli.config_providers import custom_fast_mode_entry
     from hermes_cli.models_fast_regions import first_party_fast_mode_route, first_party_fast_host
@@ -1281,7 +1281,7 @@ def resolve_fast_mode_overrides(
             if api_mode and api_mode != "codex_responses":
                 return None
             wanted = "ultrafast" if tier == "ultrafast" else "priority"
-            tiers = custom_catalog_tiers(entry, model_id or "", runtime_key=access_token)
+            tiers = custom_catalog_tiers(entry, model_id or "", runtime_key=access_token, probe=catalog_probe)
             return {"service_tier": wanted} if wanted in tiers else None
     if not model_supports_fast_mode(model_id):
         return None

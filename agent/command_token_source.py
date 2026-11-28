@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import subprocess
 import threading
 import time
@@ -90,8 +91,15 @@ def _mint(command: str, label: str) -> tuple[str, Optional[float]]:
                     f"key_cmd for provider {label!r} returned JSON without an 'access_token' field"
                 )
             ttl = payload.get("expires_in")
-            if isinstance(ttl, (int, float)) and ttl > 0:
-                return token, float(ttl)
+            if isinstance(ttl, (int, float)):
+                try:
+                    seconds = float(ttl)
+                except OverflowError:
+                    seconds = math.inf
+                if not math.isfinite(seconds):
+                    raise CommandTokenError(f"key_cmd for provider {label!r} returned a non-finite token lifetime")
+                if seconds > 0:
+                    return token, seconds
             # CLI helpers often print an absolute ISO 8601 deadline instead of OAuth's relative
             # lifetime; honour it or the token 401s once past. Lazy import: hermes_cli.auth imports agent.*.
             from hermes_cli.auth import _parse_iso_timestamp
@@ -125,6 +133,7 @@ class CommandTokenSource:
         self._lock = threading.Lock()
         self._token = ""
         self._expires_at: float = 0.0
+        self._probe_retry_after = 0.0
 
     @property
     def cache_identity(self) -> str:
@@ -133,18 +142,43 @@ class CommandTokenSource:
 
     def __call__(self) -> str:
         with self._lock:
-            if self._token and time.monotonic() < self._expires_at:
+            return self._get_token_locked()
+
+    def get_probe_token(self, *, cache_only: bool = False) -> str:
+        """Catalog-only read; throttle failed helpers without delaying inference retries."""
+        if not self._lock.acquire(blocking=not cache_only):
+            return ""
+        try:
+            now = time.monotonic()
+            if self._token and now < self._expires_at:
                 return self._token
-            token, ttl = _mint(self._command, self._label)
-            self._token = token
-            self._expires_at = time.monotonic() + (
-                max(ttl - _TOKEN_REFRESH_LEEWAY_SECONDS, 5.0) if ttl else _NO_TTL_REFRESH_SECONDS
-            )
-            logger.debug(
-                "Minted key_cmd token for provider %s (ttl=%s)",
-                self._label, f"{int(ttl)}s" if ttl else "unknown",
-            )
+            if cache_only or now < self._probe_retry_after:
+                return ""
+            try:
+                token = self._get_token_locked()
+            except (CommandTokenError, OSError, ValueError):
+                token = ""
+            if not token:
+                self._probe_retry_after = time.monotonic() + 15
             return token
+        finally:
+            self._lock.release()
+
+    def _get_token_locked(self) -> str:
+        if self._token and time.monotonic() < self._expires_at:
+            return self._token
+        token, ttl = _mint(self._command, self._label)
+        if ttl is not None and not math.isfinite(ttl):
+            raise CommandTokenError(f"key_cmd for provider {self._label!r} returned a non-finite token lifetime")
+        self._token = token
+        self._expires_at = time.monotonic() + (
+            min(ttl, max(ttl - _TOKEN_REFRESH_LEEWAY_SECONDS, 5.0)) if ttl else _NO_TTL_REFRESH_SECONDS
+        )
+        logger.debug(
+            "Minted key_cmd token for provider %s (ttl=%s)",
+            self._label, f"{int(ttl)}s" if ttl else "unknown",
+        )
+        return token
 
 
 def build_command_token_provider(key_cmd: str, provider_label: str = "custom") -> Optional[CommandTokenSource]:

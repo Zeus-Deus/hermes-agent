@@ -15,13 +15,18 @@ from hermes_constants import get_hermes_home
 
 BASE = "https://proxy.example.com/tenant/v1"
 BOTH = [{"id": "priority"}, {"id": "ultrafast"}]
+ABSENT = object()  # Omits the key from the written entry.
 
 
-def configure(**changes):
+def entry_for(**changes):
     entry = {"api": BASE, "name": "Example Endpoint", "api_key": "test-endpoint-key",
              "transport": "responses", "extra_headers": {"X-Tenant": "example"},
              "capabilities": {"fast_mode": "catalog"}, **changes}
-    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"providers": {"example": entry}}))
+    return {key: value for key, value in entry.items() if value is not ABSENT}
+
+
+def configure(**changes):
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"providers": {"example": entry_for(**changes)}}))
 
 
 @pytest.fixture
@@ -267,3 +272,225 @@ def test_sdk_body_model_and_bound_client_url_determine_catalog_ceiling(proxy):
     agent.request_overrides = {"service_tier": "ultrafast"}
     assert effective_request_overrides(agent) == {}
     assert not proxy.probes
+
+
+# ─── An omitted ``capabilities.fast_mode`` reads the catalog of a configured Responses endpoint ───
+
+OFFERS = {"gpt-6.2-sol": (True, True), "gpt-6.2-astra": (True, False),
+          "gpt-6.1-sol": (False, False), "gpt-5.5": (False, False)}  # both, one, empty, absent
+
+
+@pytest.mark.parametrize("capabilities", [ABSENT, {}, {"fast_mode": "catalog"}], ids=["absent", "empty", "catalog"])
+def test_omitted_flag_reads_the_same_catalog_as_explicit_catalog(proxy, capabilities):
+    configure(capabilities=capabilities)
+    rows = [{"slug": "example", "api_url": BASE, "models": list(OFFERS)}]
+    _apply_capabilities(rows)
+    for model, (fast, ultra) in OFFERS.items():
+        caps = rows[0]["capabilities"][model]
+        assert (caps["fast"], bool(caps.get("ultrafast"))) == (fast, ultra), model
+        expected = {"service_tier": "ultrafast"} if ultra else None
+        assert resolve_fast_mode_overrides(model, provider="custom:example", tier="ultrafast") == expected
+    assert len(proxy.probes) == 1
+
+
+def test_automatic_route_keeps_normal_tier_free_and_sends_only_a_selected_offer(proxy):
+    configure(capabilities=ABSENT)
+    agent = SimpleNamespace(provider="custom:example", base_url=BASE, api_mode="codex_responses",
+                            api_key="test-endpoint-key", model="gpt-6.2-sol")
+    with OpenAI(api_key=agent.api_key, base_url=BASE, default_headers={"X-Tenant": "example"}) as sdk:
+        agent.client = sdk
+        for model, preference, expected in [
+            ("gpt-6.2-sol", None, None), ("gpt-6.2-sol", "ultrafast", "ultrafast"),
+            ("gpt-6.2-astra", "priority", "priority"), ("gpt-6.2-astra", "ultrafast", None),
+            ("gpt-6.1-sol", "priority", None), ("gpt-5.5", "priority", None),
+        ]:
+            agent.model = model
+            agent.request_overrides = {"service_tier": preference} if preference else {}
+            kwargs = ResponsesApiTransport().build_kwargs(
+                model=model, messages=[{"role": "user", "content": "hello"}], tools=[], provider=agent.provider,
+                base_url=BASE, request_overrides=effective_request_overrides(agent))
+            sdk.responses.create(**kwargs)
+            assert proxy.bodies[-1].get("service_tier") == expected, (model, preference)
+            assert ("service_tier" in proxy.bodies[-1]) == bool(expected)
+
+
+@pytest.mark.parametrize("value", [False, "false", "true", "yes", "Catalog", "catalog ", 1, None, [], {}])
+def test_explicit_opt_out_or_malformed_mode_never_probes(proxy, value):
+    configure(capabilities={"fast_mode": value})
+    for route in [{"provider": "custom:example"}, {"provider": "custom", "base_url": BASE}]:
+        assert resolve_fast_mode_overrides("gpt-6.2-sol", **route) is None
+        assert resolve_fast_mode_overrides("gpt-6.2-sol", tier="ultrafast", **route) is None
+    rows = [{"slug": "example", "api_url": BASE, "models": ["gpt-6.2-sol"]}]
+    _apply_capabilities(rows)
+    assert rows[0]["capabilities"]["gpt-6.2-sol"]["fast"] is False
+    assert not proxy.probes
+
+
+@pytest.mark.parametrize("capabilities", ["not-a-mapping", None])
+def test_malformed_capabilities_block_is_an_opt_out(proxy, capabilities):
+    configure(capabilities=capabilities)
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") is None
+    assert not proxy.probes
+
+
+def write_aliases(**aliases):
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"providers": {
+        key: entry_for(name=key.title(), **changes) for key, changes in aliases.items()}}))
+
+
+@pytest.mark.parametrize("alias", [
+    {"capabilities": {"fast_mode": False}}, {"capabilities": {"fast_mode": "bogus"}},
+    {"capabilities": ABSENT, "discover_models": False}, {"capabilities": ABSENT, "transport": "chat_completions"},
+], ids=["false", "malformed", "discovery-off", "chat-completions"])
+def test_an_alias_that_does_not_opt_in_keeps_the_shared_url_normal(proxy, alias):
+    write_aliases(example={"capabilities": ABSENT}, alias=alias)
+    for provider in ("custom", "custom:example", "custom:alias"):
+        assert resolve_fast_mode_overrides("gpt-6.2-sol", provider=provider, base_url=BASE) is None, provider
+    assert not proxy.probes
+
+
+def test_implicit_and_explicit_catalog_aliases_agree(proxy):
+    write_aliases(example={"capabilities": ABSENT}, alias={})
+    for provider in ("custom", "custom:example", "custom:alias"):
+        assert resolve_fast_mode_overrides("gpt-6.2-sol", provider=provider, base_url=BASE) == {
+            "service_tier": "priority"}, provider
+    assert len(proxy.probes) == 1
+
+
+@pytest.mark.parametrize("discover", [False, "false", "no"])
+def test_discover_models_false_disables_only_the_automatic_catalog(proxy, discover):
+    configure(capabilities=ABSENT, discover_models=discover)
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") is None
+    assert not proxy.probes
+    configure(discover_models=discover)  # An explicit catalog still wins.
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") == {"service_tier": "priority"}
+    assert len(proxy.probes) == 1
+
+
+def test_automatic_catalog_skips_non_responses_unconfigured_and_one_off_routes(proxy):
+    configure(capabilities=ABSENT, transport="chat_completions")
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") is None
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom", base_url=BASE) is None
+    configure(capabilities=ABSENT)
+    for route in [{"provider": "custom", "base_url": "https://unlisted.example.com/v1"},
+                  {"provider": "custom"}, {"provider": "custom:example", "base_url": BASE + "/other"},
+                  {"provider": "custom:example", "api_mode": "chat_completions"}]:
+        assert resolve_fast_mode_overrides("gpt-6.2-sol", **route) is None, route
+    assert not proxy.probes
+    (get_hermes_home() / "config.yaml").write_text("{}")
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom", base_url=BASE) is None
+    assert not proxy.probes
+
+
+@pytest.mark.parametrize("changes", [{"api_key": "wrong-key"}, {"extra_headers": {"X-Tenant": "other"}}])
+def test_automatic_catalog_is_scoped_to_the_authenticated_route(proxy, changes):
+    configure(capabilities=ABSENT, **changes)
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") is None
+    count = len(proxy.probes)  # Rejected by the proxy; nothing is guessed from the model name.
+    assert count and all(str(request.url).startswith(BASE + "/models?") for request in proxy.probes)
+    assert resolve_fast_mode_overrides("gpt-6.2-astra", provider="custom:example") is None
+    assert len(proxy.probes) == count
+
+
+@pytest.mark.parametrize("status", [503, 307])
+def test_unavailable_automatic_catalog_stays_normal_without_reprobing(proxy, status):
+    configure(capabilities=ABSENT)
+    proxy.status = status
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") is None
+    count = len(proxy.probes)  # One discovery (with its own client-version retry) per route, not per model.
+    assert count and all(str(request.url).startswith(BASE + "/models?") for request in proxy.probes)
+    rows = [{"slug": "example", "api_url": BASE, "models": list(OFFERS)}]
+    _apply_capabilities(rows)
+    assert not any(caps["fast"] or caps.get("ultrafast") for caps in rows[0]["capabilities"].values())
+    assert len(proxy.probes) == count
+
+
+# ─── Picker opens: the active row discovers, a saved inactive row reads only cached offers ───
+
+def count_mints(monkeypatch):
+    from agent import command_token_source
+
+    minted = []
+
+    def mint(command, _label):
+        minted.append(command)
+        return "test-endpoint-key", 3600
+    monkeypatch.setattr(command_token_source, "_mint", mint)
+    return minted
+
+
+@pytest.mark.parametrize("credential", [{"api_key": "test-endpoint-key"}, {"key_cmd": "example-token-helper"}],
+                         ids=["api-key", "key-cmd"])
+def test_saved_inactive_row_reuses_cached_offers_without_probing_or_minting(proxy, monkeypatch, credential):
+    minted = count_mints(monkeypatch)
+    configure(capabilities=ABSENT, **credential)
+    rows = [{"slug": "example", "api_url": BASE, "models": ["gpt-6.2-sol", "gpt-6.2-astra"]}]
+    _apply_capabilities(rows, catalog_probe=lambda row: False)
+    assert rows[0]["capabilities"]["gpt-6.2-sol"]["fast"] is False
+    assert not proxy.probes and not minted
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") == {"service_tier": "priority"}
+    probes, mints = len(proxy.probes), len(minted)
+    assert probes == 1
+    _apply_capabilities(rows, catalog_probe=lambda row: False)
+    caps = rows[0]["capabilities"]
+    assert caps["gpt-6.2-sol"]["fast"] and caps["gpt-6.2-sol"].get("ultrafast")
+    assert caps["gpt-6.2-astra"]["fast"] and not caps["gpt-6.2-astra"].get("ultrafast")
+    assert (len(proxy.probes), len(minted)) == (probes, mints)
+
+
+def test_cached_key_cmd_offers_stay_in_their_profile_and_command(proxy, monkeypatch, tmp_path):
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    count_mints(monkeypatch)
+    configure(capabilities=ABSENT, key_cmd="example-token-helper")
+    assert resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example") == {"service_tier": "priority"}
+
+    def cache_only():
+        return resolve_fast_mode_overrides("gpt-6.2-sol", provider="custom:example", catalog_probe=False)
+    configure(capabilities=ABSENT, key_cmd="different-token-helper")
+    assert cache_only() is None
+    configure(capabilities=ABSENT, key_cmd="example-token-helper", extra_headers={"X-Tenant": "other"})
+    assert cache_only() is None
+    second_home = tmp_path / "second"
+    second_home.mkdir()
+    token = set_hermes_home_override(second_home)
+    try:
+        configure(capabilities=ABSENT, key_cmd="example-token-helper")
+        assert cache_only() is None
+    finally:
+        reset_hermes_home_override(token)
+    configure(capabilities=ABSENT, key_cmd="example-token-helper")
+    assert cache_only() == {"service_tier": "priority"}
+    assert len(proxy.probes) == 1
+
+
+def test_explicit_catalog_rows_keep_probing_on_picker_open(proxy):
+    rows = [{"slug": "example", "api_url": BASE, "models": ["gpt-6.2-sol"]}]
+    _apply_capabilities(rows, catalog_probe=lambda row: False)
+    assert rows[0]["capabilities"]["gpt-6.2-sol"]["fast"] is True
+    assert len(proxy.probes) == 1
+
+
+def test_picker_payload_discovers_the_active_key_cmd_row_only(proxy, monkeypatch):
+    from hermes_cli import model_switch
+    from hermes_cli.inventory import ConfigContext, build_models_payload
+
+    minted = count_mints(monkeypatch)
+    other = "https://other-proxy.example.com/v1"
+    (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"providers": {
+        "example": entry_for(capabilities=ABSENT, key_cmd="example-token-helper"),
+        "saved": entry_for(name="Saved", api=other, capabilities=ABSENT, key_cmd="saved-token-helper"),
+    }}))
+    monkeypatch.setattr(model_switch, "list_authenticated_providers", lambda **_: [
+        {"slug": "example", "api_url": BASE, "models": ["gpt-6.2-sol"], "is_current": True},
+        {"slug": "saved", "api_url": other, "models": ["gpt-6.2-sol"], "is_current": False},
+    ])
+    ctx = ConfigContext(current_provider="example", current_model="gpt-6.2-sol", current_base_url=BASE,
+                        user_providers={}, custom_providers=[])
+    payload = build_models_payload(ctx, capabilities=True, probe_custom_providers=False,
+                                   probe_current_custom_provider=True)
+    caps = {row["slug"]: row["capabilities"]["gpt-6.2-sol"] for row in payload["providers"]}
+    assert caps["example"]["fast"] and caps["example"].get("ultrafast")
+    assert caps["saved"]["fast"] is False
+    assert minted == ["example-token-helper"]
+    assert [str(request.url).split("?")[0] for request in proxy.probes] == [BASE + "/models"]

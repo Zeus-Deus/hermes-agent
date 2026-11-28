@@ -2205,7 +2205,7 @@ agent:
 
 `/fast normal|fast|ultrafast|auto|cold` switches the mode for the session (`/fast ultra` is shorthand for `ultrafast`). On a ChatGPT/Codex subscription, Ultrafast is offered only when your account's Codex model catalog lists it for the current model; the backend otherwise accepts the request and serves standard speed. Add `--global` to persist to `config.yaml`. `/fast` alone shows the current mode.
 
-**Cost note:** both providers bill fast requests at a multiplier on standard rates (Anthropic: $8 / $40 per MTok in/out on Opus 5.5, $10 / $50 on Opus 5 and Opus 4.8), stacking with prompt-cache pricing. Hermes prices each Anthropic response from the speed the API reports in `usage.speed`. `auto`/`cold` bound that premium to the window only. Fast params are only sent to the first-party endpoint that supports them (`api.openai.com` / Codex subscription, `api.anthropic.com`, `api.x.ai`); OpenRouter, Nous Portal, Azure, Bedrock, and custom `base_url` routes never receive them in any mode, unless you opt a custom endpoint in.
+**Cost note:** both providers bill fast requests at a multiplier on standard rates (Anthropic: $8 / $40 per MTok in/out on Opus 5.5, $10 / $50 on Opus 5 and Opus 4.8), stacking with prompt-cache pricing. Hermes prices each Anthropic response from the speed the API reports in `usage.speed`. `auto`/`cold` bound that premium to the window only. Fast params are only sent to the first-party endpoint that supports them (`api.openai.com` / Codex subscription, `api.anthropic.com`, `api.x.ai`); OpenRouter, Nous Portal, Azure, Bedrock, and custom `base_url` routes never receive them in any mode, unless you opt a custom endpoint in or a saved Responses provider's catalog offers the tier you selected (see below).
 
 **Proxies that forward fast mode:** if a named custom provider is a proxy or gateway that passes `service_tier` / `speed` through to the first-party API (for example a self-hosted gateway in front of an OpenAI, Codex or Anthropic account), declare it on that provider:
 
@@ -2219,7 +2219,7 @@ providers:
 
 With `fast_mode: true`, Hermes uses its published model support rules. A capable Claude route gets Fast through Anthropic’s `speed` parameter. Ultrafast is unavailable for Claude.
 
-For a trusted Responses proxy that publishes Codex-style model metadata, use catalog mode:
+A configured provider with `transport: responses` reads its catalog automatically, so you don't need a flag for a Responses proxy that publishes Codex-style model metadata:
 
 ```yaml
 providers:
@@ -2227,13 +2227,24 @@ providers:
     api: https://proxy.example.com/v1
     transport: responses
     key_env: EXAMPLE_PROXY_KEY
-    capabilities:
-      fast_mode: catalog
+    # capabilities:
+    #   fast_mode: catalog   # the default for this entry; false turns it off
 ```
 
-Hermes queries the endpoint’s versioned `/models` catalog with its configured credentials and headers. Each exact model slug gets Fast for an advertised `priority` tier and Ultrafast for an advertised `ultrafast` tier. An explicit empty `service_tiers` list means Normal only, even if legacy speed fields list more tiers. An unreadable catalog or missing model also leaves Normal only. A catalog describes what the proxy advertises. Your upstream account determines availability and billing. Use `/model --refresh` to refresh cached offers.
+Hermes queries the endpoint’s versioned `/models` catalog with its configured credentials and headers. Each exact model slug gets Fast for an advertised `priority` tier and Ultrafast for an advertised `ultrafast` tier. An explicit empty `service_tiers` list means Normal only, even if legacy speed fields list more tiers. An unreadable catalog or missing model also leaves Normal only. A catalog describes what the proxy advertises. Your upstream account determines availability and billing. Reading the catalog never selects a paid tier. Requests stay Normal until you pick Fast or Ultrafast. Use `/model --refresh` to refresh cached offers.
 
-Both opt-ins are scoped to the configured endpoint. If several entries share a URL they must agree on the opt-in. Omitting `fast_mode` or setting it to `false` keeps it off.
+The automatic catalog applies only to providers you saved in `config.yaml` with the Responses transport. One-off `base_url` routes, chat-completions and Anthropic-style entries, and first-party hosts don't get it. Here's how `fast_mode` resolves, in order of precedence:
+
+| `capabilities.fast_mode` | Result |
+|--------------------------|--------|
+| `true` | Static model support rules, with no catalog request |
+| `catalog` | Reads the catalog, even when `discover_models: false` |
+| `false` or any other value | Off. A misspelled value never turns on the catalog |
+| Omitted | Reads the catalog, unless `discover_models: false` turns off model discovery for the entry |
+
+When the model picker opens, automatic discovery fetches only for the active provider. Other saved providers with automatic discovery show fresh cached offers without running `key_cmd`. An explicit `catalog` setting allows a live lookup even for an inactive provider. `/model --refresh` refreshes offers for saved providers that allow discovery. Before sending a selected paid tier, Hermes checks the catalog for the route actually in use.
+
+Every opt-in is scoped to the configured endpoint. If several entries share a URL they must all agree. If one of them is set to `false`, has a malformed value, turns off discovery, or uses a different transport, that URL stays Normal for every entry. An omitted flag and an explicit `catalog` count as agreeing.
 
 **Prompt cache:** only the per-request parameter changes between requests; the system prompt, tools, and messages stay byte-identical. Anthropic keeps a separate prompt cache for each speed, so on Anthropic every `auto`/`cold` window boundary re-writes the conversation prefix at the new speed. For long Anthropic sessions, `fast` or `normal` keeps a single warm cache.
 

@@ -577,15 +577,36 @@ def _fast_mode_entries(config: dict) -> dict:
     legacy = config.get("custom_providers")
     for index, raw in enumerate(legacy if isinstance(legacy, list) else []):
         if entry := _normalize_custom_provider_entry(raw):
-            entries["custom_providers", index] = entry
+            entries["custom_providers", index] = _with_fast_mode(raw, entry)
     providers = config.get("providers")
     for key, raw in (providers.items() if isinstance(providers, dict) else []):
         if isinstance(raw, dict) and is_provider_enabled(raw):
             # Named resolution chooses api before url or base_url. A compatibility field
             # must never bind this entry's credential to a different destination.
             if entry := _normalize_custom_provider_entry({**raw, "base_url": _entry_url(raw)}, provider_key=key):
-                entries["providers", key] = entry
+                entries["providers", key] = _with_fast_mode(raw, entry)
     return entries
+
+
+def _with_fast_mode(raw: dict, entry: dict) -> dict:
+    """Resolve ``capabilities.fast_mode`` from the raw entry, since normalization drops bad values.
+
+    An explicit value wins and a malformed one opts out. When the flag is omitted, a configured
+    Responses endpoint reads its catalog unless ``discover_models`` turns catalog probing off.
+    """
+    from hermes_cli.model_switch_providers import _discover_flag
+
+    capabilities = raw.get("capabilities", {})
+    if isinstance(capabilities, dict) and "fast_mode" not in capabilities:
+        implicit = entry.get("api_mode") == "codex_responses" and bool(_discover_flag(raw))
+        mode = "catalog" if implicit else None
+        entry["fast_mode_implicit"] = implicit
+    else:
+        value = capabilities.get("fast_mode") if isinstance(capabilities, dict) else None
+        mode = value if isinstance(value, bool) or value == "catalog" else False
+    caps = {key: value for key, value in (entry.get("capabilities") or {}).items() if key != "fast_mode"}
+    entry["capabilities"] = {**caps, "fast_mode": mode} if mode is not None else caps
+    return entry
 
 
 def custom_provider_fast_mode_opt_in(

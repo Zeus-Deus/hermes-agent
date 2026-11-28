@@ -7,7 +7,7 @@ import logging
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from threading import Lock, Thread, current_thread
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from datetime import UTC
 
 _pricing_prewarm_lock = Lock()
@@ -143,7 +143,9 @@ def build_models_payload(
         except Exception:
             metadata_config = None
     if capabilities:
-        _apply_capabilities(rows, metadata_config=metadata_config)
+        # Speed catalogs follow the model-discovery probe policy, so a normal open stays a read path.
+        _apply_capabilities(rows, metadata_config=metadata_config, catalog_probe=lambda row: bool(
+            probe_custom_providers or (probe_current_custom_provider and row.get("is_current"))))
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
     _apply_custom_aliases(rows)
@@ -523,7 +525,8 @@ def _reasoning_catalog_reader(slug: str):
     return read
 
 
-def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None) -> None:
+def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None,
+                        catalog_probe: Callable[[dict], bool] | None = None) -> None:
     """Attach ``{model: {fast, reasoning, ...}}`` per row. ``reasoning`` defaults True when the catalog is
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
@@ -545,6 +548,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         slug = row.get("slug") or ""
         caps: dict[str, dict[str, Any]] = {}
         read_reasoning_catalog = _reasoning_catalog_reader(slug.lower())
+        speed_route = {"provider": slug, "base_url": row.get("api_url"), "config": metadata_config,
+                       "catalog_probe": catalog_probe is None or catalog_probe(row)}
         for model in row.get("models") or []:
             reasoning = True
             if get_model_capabilities is not None and slug:
@@ -555,10 +560,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 except Exception:
                     reasoning = True
 
-            fast = resolve_fast_mode_overrides(
-                model, provider=slug, base_url=row.get("api_url"), config=metadata_config) is not None
+            fast = resolve_fast_mode_overrides(model, **speed_route) is not None
             entry: dict[str, Any] = {"fast": fast, "reasoning": reasoning}
-            if ultrafast_offered(model, provider=slug, base_url=row.get("api_url"), config=metadata_config):
+            if ultrafast_offered(model, **speed_route):
                 entry["ultrafast"] = True
             if not _app_server and daybreak_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["daybreak"] = True

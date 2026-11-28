@@ -78,18 +78,20 @@ def _custom_catalog(base: str, headers: dict[str, str], entry: dict) -> dict[str
     return catalog
 
 
-def _custom_catalog_headers(entry: dict, runtime_key: Any,
-                            runtime_headers: dict[str, str] | None) -> dict[str, str] | None:
-    from agent.command_token_source import CommandTokenSource, materialize_probe_api_key
+def _custom_catalog_headers(entry: dict, runtime_key: Any, runtime_headers: dict[str, str] | None,
+                            *, cache_only: bool, runtime_token: str | None) -> dict[str, str] | None:
+    from agent.command_token_source import CommandTokenSource
     from agent.secret_scope import get_secret_str
-    from hermes_cli.auth_declared_providers import declared_command_probe_key
+    from hermes_cli.auth_declared_providers import declared_catalog_command_key
 
     command = entry.get("key_cmd")
     if command and isinstance(runtime_key, CommandTokenSource) and runtime_key.cache_identity == f"cmd:{command}":
-        token = materialize_probe_api_key(runtime_key)
+        token = runtime_key.get_probe_token(cache_only=cache_only) if runtime_token is None else runtime_token
+    elif runtime_token is not None:
+        return None  # A pinned wire token must originate from the endpoint's own token source.
     else:
         if command:
-            token = declared_command_probe_key(command, entry["name"])
+            token = declared_catalog_command_key(command, entry["name"], cache_only=cache_only)
         else:
             env_key = get_secret_str(entry["key_env"], "").strip() if entry.get("key_env") else ""
             token = env_key or entry.get("api_key", "")
@@ -104,8 +106,14 @@ def _custom_catalog_headers(entry: dict, runtime_key: Any,
 
 
 def custom_catalog_tiers(entry: dict, model: str, *, runtime_key: Any = None,
-                         runtime_headers: dict[str, str] | None = None) -> frozenset[str]:
-    """Tiers explicitly offered for the wire slug by this configured Responses endpoint."""
+                         runtime_headers: dict[str, str] | None = None, probe: bool = True,
+                         runtime_token: str | None = None) -> frozenset[str]:
+    """Tiers explicitly offered for the wire slug by this configured Responses endpoint.
+
+    ``probe=False`` (a normal picker open of a saved endpoint) lets an automatic catalog report only
+    what is already cached, so an offline endpoint or its token command cannot stall the picker. A
+    ``key_cmd`` entry then reads the result its last authenticated probe published, and never mints.
+    """
     from agent.cache_bounds import publish_lru
     from hermes_cli.models_fast_regions import first_party_fast_host
     from agent.model_metadata import strip_codex_context_variant_suffix
@@ -121,7 +129,9 @@ def custom_catalog_tiers(entry: dict, model: str, *, runtime_key: Any = None,
     if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None or url.query or url.fragment
             or first_party_fast_host(base)):
         return frozenset()
-    headers = _custom_catalog_headers(entry, runtime_key, runtime_headers)
+    cache_only = not probe and bool(entry.get("fast_mode_implicit"))
+    headers = _custom_catalog_headers(entry, runtime_key, runtime_headers, cache_only=cache_only,
+                                      runtime_token=runtime_token)
     if headers is None:
         return frozenset()
     identity = json.dumps([base, headers, entry.get("ssl_verify"), entry.get("ssl_ca_cert")], sort_keys=True)
@@ -130,6 +140,8 @@ def custom_catalog_tiers(entry: dict, model: str, *, runtime_key: Any = None,
         cached = _custom_catalogs.get(key)
         if cached and cached[0] > time.monotonic():
             return cached[1].get(slug, frozenset())
+    if cache_only:
+        return frozenset()
     try:
         models = _custom_catalog(base, headers, entry)
     except (OSError, ValueError, httpx.HTTPError):
@@ -268,7 +280,8 @@ def apply_daybreak(agent: Any, overrides: dict[str, Any]) -> None:
 
 
 def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None,
-                      api_mode: Any = None, config: dict[str, Any] | None = None) -> bool:
+                      api_mode: Any = None, config: dict[str, Any] | None = None,
+                      catalog_probe: bool = True) -> bool:
     """Whether ``/fast ultrafast`` (and the Ultrafast picker row) is offered on this route: the route
     gate plus, on the ChatGPT/Codex subscription, the account's own Codex catalog. That backend accepts
     ``service_tier: "ultrafast"`` from a plan without the entitlement and silently serves the default
@@ -278,7 +291,8 @@ def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None,
 
     from hermes_cli.models import normalize_provider, resolve_fast_mode_overrides
     if resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier="ultrafast",
-                                   access_token=access_token, api_mode=api_mode, config=config) is None:
+                                   access_token=access_token, api_mode=api_mode, config=config,
+                                   catalog_probe=catalog_probe) is None:
         return False
     on_codex_sub = (provider and normalize_provider(provider) == "openai-codex") or (
         (urlparse(str(base_url or "")).hostname or "").lower() == "chatgpt.com")
@@ -296,14 +310,25 @@ def ultrafast_offered_for(cli: Any, model: Any) -> bool:
 _PAID_TIERS = frozenset({"priority", "ultrafast"})
 
 
-def _negotiate_custom_tier(agent: Any, overrides: dict[str, Any], model: str) -> None:
+def _drop_custom_tier(overrides: dict[str, Any]) -> None:
+    body = overrides.get("extra_body")
+    if isinstance(body, dict) and "service_tier" in body:
+        overrides["extra_body"] = {key: value for key, value in body.items() if key != "service_tier"}
+    overrides.pop("service_tier", None)
+
+
+def _negotiate_custom_tier(agent: Any, overrides: dict[str, Any], model: str, *,
+                           wire_client: Any = None, wire_token: str | None = None,
+                           wire_entry: dict | None = None) -> None:
     from agent.fast_mode import BOUNDED_MODES, fast_mode_route
     from hermes_cli.config_providers import custom_fast_mode_entry, normalize_extra_headers
     from hermes_cli.models import resolve_fast_mode_overrides
 
     route = fast_mode_route(agent)
     base_url = route["base_url"]
-    entry = custom_fast_mode_entry(route["provider"], base_url) if base_url else None
+    entry = wire_entry
+    if entry is None and base_url:
+        entry = custom_fast_mode_entry(route["provider"], base_url)
     body = overrides.get("extra_body")
     requested = overrides.get("service_tier")
     tier = getattr(agent, "service_tier", None)
@@ -317,27 +342,61 @@ def _negotiate_custom_tier(agent: Any, overrides: dict[str, Any], model: str) ->
         if requested not in _PAID_TIERS:
             return
         client_kwargs = getattr(agent, "_client_kwargs", None) or {}
-        client = getattr(agent, "client", None)
+        client = wire_client if wire_client is not None else getattr(agent, "client", None)
         bound_headers = getattr(client, "_custom_headers", client_kwargs.get("default_headers"))
         headers: dict[str, str] = {}
         for source in (bound_headers, overrides.get("extra_headers")):
             headers.update({key.lower(): value for key, value in normalize_extra_headers(source).items()})
         client_url = str(getattr(client, "base_url", None) or client_kwargs.get("base_url") or base_url).rstrip("/")
+        runtime_key = getattr(client, "_api_key_provider", None) if wire_token is not None else route["access_token"]
         allowed = (route["api_mode"] == "codex_responses" and client_url == base_url.rstrip("/")
                    and isinstance(model, str) and requested in custom_catalog_tiers(
-                       entry, model, runtime_key=route["access_token"] or "no-key-required", runtime_headers=headers))
+                       entry, model, runtime_key=runtime_key or "no-key-required", runtime_headers=headers,
+                       runtime_token=wire_token))
         if allowed:
             if not (isinstance(body, dict) and "service_tier" in body):
                 overrides["service_tier"] = requested
         else:
-            if isinstance(body, dict) and "service_tier" in body:
-                overrides["extra_body"] = {key: value for key, value in body.items() if key != "service_tier"}
-            overrides.pop("service_tier", None)
+            _drop_custom_tier(overrides)
     elif requested in _PAID_TIERS and (tier == requested or tier in BOUNDED_MODES):
         # Explicit low-level overrides outside catalog mode retain their previous behavior.
         allowed = base_url and resolve_fast_mode_overrides(model, tier=requested, **route)
         if not allowed or allowed.get("service_tier") != requested:
             overrides.pop("service_tier", None)
+
+
+def bind_custom_catalog_request(agent: Any, client: Any, kwargs: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+    """For a paid catalog tier, verify and pin the same rotating bearer for this one request."""
+    from agent.command_token_source import CommandTokenSource
+
+    source = getattr(client, "_api_key_provider", None)
+    if not isinstance(source, CommandTokenSource) or str(getattr(agent, "provider", "")).split(":", 1)[0] != "custom":
+        return client, kwargs
+    body = kwargs.get("extra_body")
+    requested = body.get("service_tier", kwargs.get("service_tier")) if isinstance(body, dict) else kwargs.get("service_tier")
+    if not isinstance(requested, str) or requested not in _PAID_TIERS:
+        return client, kwargs
+
+    from agent.fast_mode import fast_mode_route
+    from hermes_cli.config_providers import custom_fast_mode_entry
+
+    route = fast_mode_route(agent)
+    provider, base_url = route["provider"], route["base_url"]
+    entry = custom_fast_mode_entry(provider, base_url)
+    if entry and entry["capabilities"]["fast_mode"] is True:
+        return client, kwargs  # Manual static opt-in does not depend on a catalog.
+    request = dict(kwargs)
+    if entry and entry["capabilities"]["fast_mode"] == "catalog":
+        token = source.get_probe_token()
+        model = kwargs.get("model")
+        if token and isinstance(model, str):
+            _negotiate_custom_tier(agent, request, model, wire_client=client, wire_token=token, wire_entry=entry)
+            body = request.get("extra_body")
+            if request.get("service_tier") or (isinstance(body, dict) and body.get("service_tier")):
+                if custom_fast_mode_entry(provider, base_url) == entry and source.get_probe_token(cache_only=True) == token:
+                    return client.with_options(api_key=token), request
+    _drop_custom_tier(request)
+    return client, request
 
 
 def negotiate_request_tier(agent: Any, overrides: dict[str, Any]) -> None:

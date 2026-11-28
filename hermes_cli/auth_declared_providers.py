@@ -18,13 +18,28 @@ logger = logging.getLogger(__name__)
 _KEY_CMD_SOURCES: dict[tuple[str, str], Any] = {}
 
 
-def declared_command_probe_key(command: str, name: str) -> str:
-    """Materialize the profile's cached command token for an endpoint-owned probe."""
-    from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
+def _declared_command_source(command: str, name: str, *, cache_only: bool = False):
+    from agent.command_token_source import build_command_token_provider
     from hermes_constants import hermes_home_key
 
-    source = _KEY_CMD_SOURCES.setdefault((hermes_home_key(), command), build_command_token_provider(command, name))
-    return materialize_probe_api_key(source)
+    key = (hermes_home_key(), command)
+    source = _KEY_CMD_SOURCES.get(key)
+    if source is None and not cache_only:
+        source = _KEY_CMD_SOURCES.setdefault(key, build_command_token_provider(command, name))
+    return source
+
+
+def declared_command_probe_key(command: str, name: str) -> str:
+    """Materialize the profile's cached command token for an endpoint-owned probe."""
+    from agent.command_token_source import materialize_probe_api_key
+
+    return materialize_probe_api_key(_declared_command_source(command, name))
+
+
+def declared_catalog_command_key(command: str, name: str, *, cache_only: bool) -> str:
+    """Read a fresh token for the speed catalog, with cooldown on helper failure."""
+    source = _declared_command_source(command, name, cache_only=cache_only)
+    return source.get_probe_token(cache_only=cache_only) if source is not None else ""
 
 
 def default_api_key_base_url(api_key: str, default: str, env_url: str) -> str:
