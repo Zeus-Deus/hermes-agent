@@ -262,6 +262,12 @@ export const enRedesign: RedesignOverlay = {
       toursDesc:
         'Let the agent spotlight each step as it guides you through the app. Turns off automatically after your first 30 days; you can turn it back on.',
       themeProfileNote: profile => `Saved for ${profile} — each agent keeps its own theme.`,
+      themeSharedNote: 'Shared across every agent and machine — pick once, it follows you everywhere.',
+      themeScopePerProfile: 'Per agent',
+      themeScopePerProfileDesc:
+        'Each agent and machine remembers its own theme and light/dark mode, so switching agents switches the look.',
+      themeScopeSharedDesc:
+        'One theme and light/dark mode for the whole app, on every agent and machine. The rest of Appearance is already shared.',
       pet: {
         intro:
           'Adopt an animated petdex mascot that floats over the app and reacts to what the agent is doing — running while tools execute, celebrating on success, sulking on errors.'

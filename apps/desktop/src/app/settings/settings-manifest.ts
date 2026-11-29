@@ -5,6 +5,7 @@ import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { hostHas } from '@/lib/host-capabilities'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { NATIVE_NOTIFICATION_KINDS } from '@/store/native-notifications'
+import { $profiles } from '@/store/profile'
 import { canUseQuickEntry } from '@/store/quick-entry'
 import { $connection } from '@/store/session'
 import { $portalShell, PORTAL_SHELL_RELEASE_ENABLED } from '@/store/shell-variant'
@@ -146,6 +147,17 @@ export const SETTINGS_MANIFEST = {
       'tours'
     ),
     theme: appearanceSetting('theme', ['color mode', 'skin', 'light', 'dark'], 'theme'),
+    // The scope row only mounts with more than one profile; a hit that scrolls
+    // to nothing is worse than no hit.
+    themeScope: {
+      subpage: 'theme',
+      keywords: ['theme', 'scope', 'profile', 'shared', 'sync', 'gateway'],
+      available: () => $profiles.get().length > 1,
+      copy: t => ({
+        label: t.settings.appearance.themeScopeTitle,
+        description: t.settings.appearance.themeScopePerProfileDesc
+      })
+    },
     uiScale: redesignedAppearanceSetting(
       'typography',
       ['zoom', 'size', 'ui scale', 'interface scale', 'interface', 'ui'],
