@@ -417,7 +417,11 @@ export const zhHantChrome = {
       off: '關閉',
       offDescription: '不顯示核准提示，直接執行',
       unread: '未知',
-      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。'
+      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。',
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `核准模式：${mode} · 此聊天已開啟 YOLO`,
+      sessionYoloRow: '此聊天 YOLO',
+      sessionYoloDescription: '僅在此聊天中略過核准提示'
     },
     statusbar: {
       unknown: '未知',

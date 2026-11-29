@@ -3529,7 +3529,11 @@ export const jaOverrides = {
       off: 'オフ',
       offDescription: '承認プロンプトなしで実行します',
       unread: '不明',
-      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。',
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `承認モード: ${mode} · このチャットで YOLO オン`,
+      sessionYoloRow: 'このチャットで YOLO',
+      sessionYoloDescription: 'このチャットでのみ承認プロンプトをスキップ'
     },
     statusbar: {
       unknown: '不明',

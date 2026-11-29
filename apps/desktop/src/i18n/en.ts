@@ -4542,7 +4542,11 @@ export const en: Translations = {
       off: 'Off',
       offDescription: 'Run without approval prompts',
       unread: 'Unknown',
-      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet."
+      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet.",
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `Approval mode: ${mode} · YOLO on for this chat`,
+      sessionYoloRow: 'YOLO for this chat',
+      sessionYoloDescription: 'Skip approval prompts in this chat only'
     },
     statusbar: {
       unknown: 'unknown',

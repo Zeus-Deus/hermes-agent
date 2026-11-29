@@ -4452,7 +4452,11 @@ export const zhOverrides = {
       off: '关闭',
       offDescription: '不显示审批提示，直接运行',
       unread: '未知',
-      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。',
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `审批模式：${mode} · 此对话已开启 YOLO`,
+      sessionYoloRow: '此对话 YOLO',
+      sessionYoloDescription: '仅在此对话中跳过审批提示'
     },
     statusbar: {
       unknown: '未知',

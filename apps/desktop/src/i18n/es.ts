@@ -5047,7 +5047,11 @@ export const esOverrides = {
       off: 'Desactivado',
       offDescription: 'Ejecutar sin solicitudes de aprobación',
       unread: 'Desconocido',
-      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.'
+      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.',
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `Modo de aprobación: ${mode} · YOLO activado para este chat`,
+      sessionYoloRow: 'YOLO para este chat',
+      sessionYoloDescription: 'Omitir las solicitudes de aprobación solo en este chat'
     },
     statusbar: {
       unknown: 'desconocido',

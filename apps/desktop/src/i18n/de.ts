@@ -5063,7 +5063,11 @@ export const deOverrides = {
       off: 'Aus',
       offDescription: 'Ohne Genehmigungs-Abfragen ausführen',
       unread: 'Unbekannt',
-      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.'
+      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.',
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `Genehmigungsmodus: ${mode} · YOLO für diesen Chat aktiviert`,
+      sessionYoloRow: 'YOLO für diesen Chat',
+      sessionYoloDescription: 'Genehmigungs-Abfragen nur in diesem Chat überspringen'
     },
     statusbar: {
       unknown: 'unbekannt',

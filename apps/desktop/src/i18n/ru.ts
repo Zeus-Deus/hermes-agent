@@ -3736,7 +3736,11 @@ export const ruOverrides = {
       off: 'Выкл',
       offDescription: 'Выполнять без запросов подтверждения',
       unread: 'Неизвестно',
-      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.'
+      unreadDescription: 'Этот агент сейчас не подключён, поэтому его режим подтверждения пока не прочитать.',
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `Режим подтверждения: ${mode} · YOLO включён для этого чата`,
+      sessionYoloRow: 'YOLO для этого чата',
+      sessionYoloDescription: 'Пропускать запросы подтверждения только в этом чате'
     },
     statusbar: {
       unknown: 'неизвестно',
