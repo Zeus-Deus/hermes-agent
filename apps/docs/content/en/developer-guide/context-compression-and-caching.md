@@ -472,6 +472,10 @@ have no `-900k` variant. When the authenticated Codex catalog publishes a
 variant resolves to that live maximum instead; 900K remains the offline
 fallback and a published maximum above 900K does not raise it.
 
+`gpt-6.1-sol` and `gpt-6.1-sol-900k` are also offered when the catalog cannot be
+read: by offline fallback discovery, and in place of a fallback list cached by an
+older Hermes version. A list from a successful account discovery is never replaced.
+
 Compaction thresholds follow the window: base slugs (272K) get the **85%
 autoraise** described above, while `-900k` variants keep your global
 `compression.threshold` (default 50%, ~450K) — the autoraise exists to stop

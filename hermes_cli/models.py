@@ -1987,9 +1987,8 @@ def cached_provider_model_ids(
         return []
     is_ollama = normalized == "ollama"
 
-    cache = _load_provider_models_cache()
-    fp = _credential_fingerprint(normalized)
-    entry = cache.get(normalized)
+    from hermes_cli.models_cached_catalog import provider_cache_state
+    fp, entry = provider_cache_state(normalized)
     now = time.time()
 
     if not force_refresh:
