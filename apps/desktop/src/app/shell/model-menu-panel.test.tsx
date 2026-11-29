@@ -5,9 +5,17 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { $customModels } from '@/store/custom-models'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
-import { $activeSessionId, $currentModel, $currentProvider, setCurrentModelSource } from '@/store/session'
+import {
+  $activeSessionId,
+  $currentFastMode,
+  $currentModel,
+  $currentProvider,
+  $currentServiceTier,
+  setCurrentModelSource
+} from '@/store/session'
 
 import { ModelMenuPanel } from './model-menu-panel'
+import { ReasoningMenuPanel } from './reasoning-menu-panel'
 
 // Radix calls these on open; jsdom doesn't implement them.
 beforeAll(() => {
@@ -46,6 +54,8 @@ beforeEach(() => {
   $activeSessionId.set('runtime-1')
   $currentModel.set('')
   $currentProvider.set('')
+  $currentFastMode.set(false)
+  $currentServiceTier.set('normal')
   $collapsedProviders.set([])
   $customModels.set([])
   getGlobalModelOptions.mockResolvedValue({ providers: MOCK_PROVIDERS })
@@ -83,6 +93,81 @@ function renderPanel(onSelectModel = vi.fn(), onFollowDefaultModel?: () => void)
 
   return { onSelectModel, content }
 }
+
+describe('draft speed options', () => {
+  it.each([
+    ['gpt-6.2-sol', true, true],
+    ['gpt-6.2-astra', true, false],
+    ['ordinary-model', false, false]
+  ])('inspect %s on the owning gateway without switching the draft', async (model, fast, ultrafast) => {
+    $activeSessionId.set('')
+    $currentModel.set(model)
+    $currentProvider.set('custom:hub')
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'model.speed_options') {return { fast, ultrafast }}
+
+      if (method === 'model.options') {
+        return {
+          provider: 'google',
+          model: 'gemini-3.1-pro',
+          providers: [
+            {
+              slug: 'hub',
+              name: 'Hub',
+              aliases: ['custom:hub'],
+              is_user_defined: true,
+              models: [model],
+              capabilities: { [model]: { fast: false, reasoning: true } }
+            }
+          ]
+        }
+      }
+
+      throw new Error(`unexpected method: ${method}`)
+    })
+
+    const onSelectModel = vi.fn()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(
+      <QueryClientProvider client={client}>
+        <DropdownMenu open>
+          <DropdownMenuContent>
+            <ReasoningMenuPanel
+              onSelectModel={onSelectModel}
+              ownerConnectionId="remote"
+              profile="research"
+              requestGateway={requestGateway as never}
+            />
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </QueryClientProvider>
+    )
+    await vi.waitFor(() =>
+      expect(requestGateway).toHaveBeenCalledWith('model.speed_options', {
+        model,
+        profile: 'research',
+        provider: 'hub'
+      })
+    )
+
+    if (fast) {expect((await screen.findByRole('switch', { name: 'Fast' })).getAttribute('aria-checked')).toBe('false')}
+    else {expect(screen.queryByRole('switch', { name: 'Fast' })).toBeNull()}
+
+    if (ultrafast)
+      {expect((await screen.findByRole('switch', { name: 'Ultrafast' })).getAttribute('aria-checked')).toBe('false')}
+    else {expect(screen.queryByRole('switch', { name: 'Ultrafast' })).toBeNull()}
+
+    expect(onSelectModel).not.toHaveBeenCalled()
+
+    if (fast) {
+      fireEvent.click(screen.getByRole('switch', { name: ultrafast ? 'Ultrafast' : 'Fast' }))
+      expect($currentServiceTier.get()).toBe(ultrafast ? 'ultrafast' : 'priority')
+    }
+
+    expect(requestGateway.mock.calls.map(([method]) => method)).toEqual(['model.options', 'model.speed_options'])
+  })
+})
 
 describe('ModelMenuPanel MoA presets', () => {
   it('selecting a MoA preset switches PERSISTENTLY via onSelectModel (not the one-shot dispatch)', async () => {

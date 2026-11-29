@@ -2242,7 +2242,7 @@ The automatic catalog applies only to providers you saved in `config.yaml` with 
 | `false` or any other value | Off. A misspelled value never turns on the catalog |
 | Omitted | Reads the catalog, unless `discover_models: false` turns off model discovery for the entry |
 
-When the model picker opens, automatic discovery fetches only for the active provider. Other saved providers with automatic discovery show fresh cached offers without running `key_cmd`. An explicit `catalog` setting allows a live lookup even for an inactive provider. `/model --refresh` refreshes offers for saved providers that allow discovery. Before sending a selected paid tier, Hermes checks the catalog for the route actually in use.
+When the model picker opens, automatic discovery fetches only for the active provider. Other saved providers show fresh cached offers without running `key_cmd`. In Desktop, opening a model’s options can check that selected route, including in a draft before the first message. An explicit `catalog` setting allows a live lookup even for an inactive provider. `/model --refresh` refreshes offers for saved providers that allow discovery. Before sending a selected paid tier, Hermes checks the catalog for the route actually in use.
 
 Every opt-in is scoped to the configured endpoint. If several entries share a URL they must all agree. If one of them is set to `false`, has a malformed value, turns off discovery, or uses a different transport, that URL stays Normal for every entry. An omitted flag and an explicit `catalog` count as agreeing.
 

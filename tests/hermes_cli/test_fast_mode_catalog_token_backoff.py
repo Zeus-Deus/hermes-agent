@@ -94,7 +94,7 @@ def test_nonfinite_helper_ttl_never_creates_a_catalog_credential(monkeypatch, tt
     assert len(minted) == 1
 
 
-@pytest.mark.parametrize("change", ["none", "rotate", "disable", "disable-during-probe"])
+@pytest.mark.parametrize("change", ["none", "rotate", "disable", "disable-during-probe", "static", "explicit"])
 def test_stream_rechecks_catalog_before_sending_with_a_rotating_token(monkeypatch, change):
     from hermes_constants import get_hermes_home
     from run_agent import AIAgent
@@ -123,27 +123,32 @@ def test_stream_rechecks_catalog_before_sending_with_a_rotating_token(monkeypatc
         tiers = [{"id": "ultrafast"}] if auth == "Bearer test-token-1" or change == "disable-during-probe" else []
         return httpx.Response(200, json={"models": [{"slug": model, "context_window": 200000, "service_tiers": tiers}]})
 
-    def disable_catalog():
-        entry = {**cfg["providers"]["example"], "capabilities": {"fast_mode": False}}
+    def disable_catalog(*, manual=False):
+        entry = {**cfg["providers"]["example"], "capabilities": {"fast_mode": manual}}
         (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"providers": {"example": entry}}))
 
     monkeypatch.setattr(command_token_source, "time", SimpleNamespace(monotonic=lambda: clock.now))
     monkeypatch.setattr(command_token_source, "_mint", mint)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
     source = command_token_source.CommandTokenSource(command)
+    if change == "explicit":
+        disable_catalog()
     agent = AIAgent(model=model, provider="custom", requested_provider="custom:example", base_url=url,
                     api_mode="codex_responses", api_key=source, quiet_mode=True, skip_memory=True,
-                    skip_context_files=True, enabled_toolsets=[], service_tier="ultrafast")
+                    skip_context_files=True, enabled_toolsets=[],
+                    service_tier=None if change == "explicit" else "ultrafast",
+                    request_overrides={"extra_body": {"service_tier": "ultrafast"}} if change == "explicit" else None)
     try:
         request = agent._build_api_kwargs([{"role": "user", "content": "hello"}], [])
-        assert request["service_tier"] == "ultrafast"
-        if change != "none":
+        if change != "explicit":
+            assert request["service_tier"] == "ultrafast"
+        if change not in ("none", "explicit"):
             clock.now = 61
-        if change == "disable":
-            disable_catalog()
+        if change in ("disable", "static"):
+            disable_catalog(manual=change == "static")
         if change == "disable-during-probe":
             request["extra_body"] = {**request.get("extra_body", {}), "service_tier": request.pop("service_tier")}
         agent._run_codex_stream(request)
-        assert wire == [("Bearer test-token-1", "ultrafast") if change == "none" else ("Bearer test-token-2", None)]
+        assert wire == [("Bearer test-token-1", "ultrafast") if change in ("none", "explicit") else ("Bearer test-token-2", None)]
     finally:
         agent.client.close()

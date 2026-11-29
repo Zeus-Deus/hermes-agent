@@ -909,6 +909,17 @@ export interface ProviderUsageAccount {
   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
   resets_at?: string | null
 }
+export interface ModelSpeedOptionsParams {
+  profile?: string | null
+  session_id?: string | null
+  provider: string
+  model: string
+}
+/** Advertised tiers for a configured Responses route; empty for non-catalog routes. */
+export interface ModelSpeedOptionsResult {
+  fast?: boolean | null
+  ultrafast?: boolean | null
+}
 export interface ImageGenerateParams {
   prompt?: string | null
   aspect_ratio?: string | null
@@ -6644,6 +6655,8 @@ export interface RpcMethods {
   'model.options': { params: ModelOptionsParams; result: ModelOptionsResult }
   /** Save an API key for a provider and return its refreshed inventory row. */
   'model.save_key': { params: ModelSaveKeyParams; result: ModelSaveKeyResult }
+  /** Read advertised speed tiers for one saved provider and model on the owning profile. */
+  'model.speed_options': { params: ModelSpeedOptionsParams; result: ModelSpeedOptionsResult }
   /** Write onboarding.run in the root profile's config.yaml; answers the new state. */
   'onboarding.set_run': { params: OnboardingSetRunParams; result: OnboardingRunStateResult }
   /** Skip setup: end the session's onboarding run and close the card that waits. */
@@ -7060,6 +7073,7 @@ export const RPC_METHODS = [
   'model.disconnect',
   'model.options',
   'model.save_key',
+  'model.speed_options',
   'onboarding.set_run',
   'onboarding.skip',
   'onboarding.start',

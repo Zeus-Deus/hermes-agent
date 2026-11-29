@@ -10,7 +10,8 @@ from persistence.core.errors import AuthorityRefusal
 
 def handlers(connection):
     return {'config.get': partial(config_get, connection),
-            'model.options': partial(model_options, connection)}
+            'model.options': partial(model_options, connection),
+            'model.speed_options': partial(model_speed_options, connection)}
 
 
 def _authorize(connection, ref, params):
@@ -245,3 +246,57 @@ async def model_options(connection, ref, params):
             return build_model_options_payload(ctx.with_overrides(current_provider=selected,
                 current_model=model, current_base_url=base_url), **{k: params[k] for k in flags & params.keys()})
     return await asyncio.to_thread(discover)
+
+
+async def model_speed_options(connection, ref, params):
+    """Inspect one saved Responses provider in the caller's own profile, without picking a model."""
+    provider, model = params.get('provider'), params.get('model')
+    if (set(params) - {'provider', 'model', 'profile', 'session_id'}
+            or not isinstance(provider, str) or not provider.strip() or len(provider) > 255
+            or not isinstance(model, str) or not model.strip() or len(model) > 512):
+        raise AuthorityRefusal('invalid_params')
+    policy = _authorize(connection, ref, params)
+    agent = connection.authority.agent(ref) if ref.session_id else None
+
+    def discover_speed():
+        from agent.codex_service_tiers import custom_catalog_tiers
+        from agent.fast_mode import fast_mode_route
+        from gateway.run import _profile_runtime_scope
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.config_providers import custom_fast_mode_entry
+        from hermes_cli.models_fast_regions import first_party_fast_host
+        from hermes_cli.runtime_provider_custom import named_custom_provider_config_path
+
+        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            cfg = load_config_readonly()
+            entry = custom_fast_mode_entry(provider, None, cfg)
+            if not entry or entry['capabilities']['fast_mode'] != 'catalog':
+                return {}  # Static/manual routes keep their existing inventory flags.
+            if first_party_fast_host(entry['base_url']):
+                return {}  # First-party and regional gates already govern inventory.
+            token = headers = None
+            if policy is not None and not policy.follows_profile:
+                route = fast_mode_route(agent if agent is not None else policy)
+                actual_provider = route['provider'] or policy.provider
+                base_url = route['base_url'] or policy.base_url
+                if actual_provider == 'custom':
+                    from hermes_cli.runtime_provider import canonical_custom_identity
+                    live_model = getattr(agent, 'model', None) or policy.model
+                    actual_provider = canonical_custom_identity(base_url=base_url, model=live_model) or actual_provider
+                active_path = named_custom_provider_config_path(actual_provider or '', cfg)
+                if active_path is not None and active_path == named_custom_provider_config_path(provider, cfg):
+                    if not base_url:
+                        frozen = custom_fast_mode_entry(actual_provider, None, policy.config(secrets=False))
+                        base_url = (frozen or {}).get('base_url')
+                    # A pinned session can outlive edits to its saved route. Do not
+                    # use another endpoint's offers or fall back to stale UI flags.
+                    if not base_url or custom_fast_mode_entry(provider, base_url, cfg) != entry:
+                        return {'fast': False, 'ultrafast': False}
+                    if route['api_mode'] not in (None, '', 'codex_responses'):
+                        return {'fast': False, 'ultrafast': False}
+                    token = route['access_token']
+                    headers = (getattr(agent, '_client_kwargs', None) or {}).get('default_headers')
+            tiers = custom_catalog_tiers(entry, model, runtime_key=token, runtime_headers=headers)
+            return {'fast': 'priority' in tiers, 'ultrafast': 'ultrafast' in tiers}
+
+    return await asyncio.to_thread(discover_speed)

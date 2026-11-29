@@ -2113,6 +2113,24 @@
       }
     },
     {
+      "name": "model.speed_options",
+      "summary": "Read advertised speed tiers for one saved provider and model on the owning profile.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ModelSpeedOptionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ModelSpeedOptionsResult"
+        }
+      }
+    },
+    {
       "name": "onboarding.set_run",
       "summary": "Write onboarding.run in the root profile's config.yaml; answers the new state.",
       "params": [
@@ -26032,6 +26050,85 @@
           "provider"
         ],
         "title": "ModelSaveKeyResult",
+        "type": "object"
+      },
+      "ModelSpeedOptionsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "provider": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
+        ],
+        "title": "ModelSpeedOptionsParams",
+        "type": "object"
+      },
+      "ModelSpeedOptionsResult": {
+        "additionalProperties": false,
+        "description": "Advertised tiers for a configured Responses route; empty for non-catalog routes.",
+        "properties": {
+          "fast": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fast"
+          },
+          "ultrafast": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ultrafast"
+          }
+        },
+        "title": "ModelSpeedOptionsResult",
         "type": "object"
       },
       "NoticePayload": {

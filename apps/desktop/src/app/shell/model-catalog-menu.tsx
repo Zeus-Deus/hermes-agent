@@ -45,6 +45,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import type { ModelSpeedOwner } from '@/lib/model-speed-options'
 import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
@@ -288,6 +289,7 @@ export function ModelCatalogMenu({
     refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
   })
 
+  const speedOwner = { gateway, ownerConnectionId, profile, request, sessionId }
   const loading = modelOptions.isPending && !modelOptions.data
 
   // Every local-models read in this menu sits behind the --local launch
@@ -788,6 +790,7 @@ export function ModelCatalogMenu({
                     onSubOpenChange={handleSubOpenChange}
                     provider={provider}
                     search={search}
+                    speedOwner={speedOwner}
                   />
                 </Fragment>
               ))}
@@ -846,6 +849,7 @@ export function ModelCatalogMenu({
                         onSubOpenChange={handleSubOpenChange}
                         provider={group.provider}
                         search={search}
+                        speedOwner={speedOwner}
                       />
                     </Fragment>
                   ))}
@@ -1009,6 +1013,7 @@ interface ModelFamilyRowProps {
   onSubOpenChange?: (open: boolean, key: string) => void
   provider: ModelOptionProvider
   search: string
+  speedOwner: ModelSpeedOwner
 }
 
 function rowSpeedSetting(
@@ -1052,7 +1057,8 @@ function ModelFamilyRow({
   onSelect,
   onSubOpenChange,
   provider,
-  search
+  search,
+  speedOwner
 }: ModelFamilyRowProps): ReactElement {
   const { t } = useI18n()
   const copy = t.shell.modelMenu
@@ -1239,6 +1245,17 @@ function ModelFamilyRow({
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}
+        speedCatalog={
+          provider.is_user_defined && controller.allowSpeed !== false
+            ? {
+                owner: speedOwner,
+                provider: provider.slug,
+                model: activeId ?? family.id,
+                models: provider.models ?? [],
+                on: effFast
+              }
+            : undefined
+        }
         ultrafastSupported={controller.allowSpeed !== false && (caps?.ultrafast ?? false)}
       />
     </DropdownMenuSub>

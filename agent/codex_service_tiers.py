@@ -310,6 +310,10 @@ def ultrafast_offered_for(cli: Any, model: Any) -> bool:
 _PAID_TIERS = frozenset({"priority", "ultrafast"})
 
 
+class _CatalogTier(str):
+    """String-valued request tier carrying catalog provenance through shallow kwargs copies."""
+
+
 def _drop_custom_tier(overrides: dict[str, Any]) -> None:
     body = overrides.get("extra_body")
     if isinstance(body, dict) and "service_tier" in body:
@@ -339,7 +343,7 @@ def _negotiate_custom_tier(agent: Any, overrides: dict[str, Any], model: str, *,
         if isinstance(body, dict):  # The SDK merges extra_body after typed request fields.
             requested = body.get("service_tier", requested)
             model = body.get("model", model)
-        if requested not in _PAID_TIERS:
+        if not isinstance(requested, str) or requested not in _PAID_TIERS:
             return
         client_kwargs = getattr(agent, "_client_kwargs", None) or {}
         client = wire_client if wire_client is not None else getattr(agent, "client", None)
@@ -354,8 +358,11 @@ def _negotiate_custom_tier(agent: Any, overrides: dict[str, Any], model: str, *,
                        entry, model, runtime_key=runtime_key or "no-key-required", runtime_headers=headers,
                        runtime_token=wire_token))
         if allowed:
-            if not (isinstance(body, dict) and "service_tier" in body):
-                overrides["service_tier"] = requested
+            value = str(requested) if wire_token is not None else _CatalogTier(requested)
+            if isinstance(body, dict) and "service_tier" in body:
+                overrides["extra_body"] = {**body, "service_tier": value}
+            else:
+                overrides["service_tier"] = value
         else:
             _drop_custom_tier(overrides)
     elif requested in _PAID_TIERS and (tier == requested or tier in BOUNDED_MODES):
@@ -383,10 +390,11 @@ def bind_custom_catalog_request(agent: Any, client: Any, kwargs: dict[str, Any])
     route = fast_mode_route(agent)
     provider, base_url = route["provider"], route["base_url"]
     entry = custom_fast_mode_entry(provider, base_url)
-    if entry and entry["capabilities"]["fast_mode"] is True:
-        return client, kwargs  # Manual static opt-in does not depend on a catalog.
+    catalog = bool(entry and entry["capabilities"]["fast_mode"] == "catalog")
+    if not catalog and not isinstance(requested, _CatalogTier):
+        return client, kwargs  # A low-level override outside catalog mode keeps its semantics.
     request = dict(kwargs)
-    if entry and entry["capabilities"]["fast_mode"] == "catalog":
+    if catalog:
         token = source.get_probe_token()
         model = kwargs.get("model")
         if token and isinstance(model, str):

@@ -600,6 +600,23 @@ method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,
        doc="Provider/model inventory for the picker, layered over the session's live provider when given.")
 
 
+class ModelSpeedOptionsParams(ProfileParams):
+    session_id: str | None = None
+    provider: str = Field(min_length=1, max_length=255)
+    model: str = Field(min_length=1, max_length=512)
+
+
+class ModelSpeedOptionsResult(Result):
+    """Advertised tiers for a configured Responses route; empty for non-catalog routes."""
+
+    fast: bool | None = None
+    ultrafast: bool | None = None
+
+
+method("model.speed_options", params=ModelSpeedOptionsParams, result=ModelSpeedOptionsResult,
+       doc="Read advertised speed tiers for one saved provider and model on the owning profile.")
+
+
 # ── image.generate ────────────────────────────────────────────────────────────────────────────
 
 
