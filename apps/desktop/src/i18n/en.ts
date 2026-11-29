@@ -3913,6 +3913,7 @@ export const en: Translations = {
     goalBlocked: 'Goal blocked',
     goalNeedsYou: 'Goal waiting on you',
     goalDone: 'Goal done',
+    goalInterrupted: 'Interrupted',
     goalPaused: 'Goal paused',
     goalWaiting: 'Goal waiting',
     subagents: count => `${count} Subagent${count === 1 ? '' : 's'}`,

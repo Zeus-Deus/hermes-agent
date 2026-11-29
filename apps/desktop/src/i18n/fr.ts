@@ -4424,6 +4424,7 @@ export const frOverrides = {
     goalBlocked: 'Objectif bloqué',
     goalNeedsYou: 'Objectif en attente de vous',
     goalDone: 'Objectif terminé',
+    goalInterrupted: 'Interrompu',
     goalPaused: 'Objectif en pause',
     goalWaiting: 'Objectif en attente',
     subagents: count => `${count} sous-agent${count === 1 ? '' : 's'}`,

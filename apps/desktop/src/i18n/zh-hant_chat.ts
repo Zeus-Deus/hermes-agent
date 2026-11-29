@@ -271,6 +271,7 @@ export const zhHantChat = {
     goalBlocked: '目標受阻',
     goalNeedsYou: '目標等待你操作',
     goalDone: '目標已完成',
+    goalInterrupted: '已中斷',
     goalPaused: '目標已暫停',
     goalWaiting: '目標等待中',
     subagents: count => `${count} 個子代理`,

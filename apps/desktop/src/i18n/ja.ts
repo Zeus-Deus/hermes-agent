@@ -3019,6 +3019,7 @@ export const jaOverrides = {
     goalBlocked: '目標がブロックされています',
     goalNeedsYou: '目標はあなたの対応待ちです',
     goalDone: '目標達成',
+    goalInterrupted: '中断',
     goalPaused: '目標一時停止中',
     goalWaiting: '目標待機中',
     subagents: count => `サブエージェント ${count} 件`,

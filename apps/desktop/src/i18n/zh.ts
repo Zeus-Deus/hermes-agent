@@ -3866,6 +3866,7 @@ export const zhOverrides = {
     goalBlocked: '目标受阻',
     goalNeedsYou: '目标等待你操作',
     goalDone: '目标已完成',
+    goalInterrupted: '已中断',
     goalPaused: '目标已暂停',
     goalWaiting: '目标等待中',
     subagents: count => `${count} 个子代理`,

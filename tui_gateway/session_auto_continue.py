@@ -60,6 +60,42 @@ def _auto_continue_note(prompt: str) -> str:
             f"finish the task. The interrupted request was:]\n\n{prompt}")
 
 
+def _park_interrupted_goal(sid: str, session: dict, session_key: str, started_at: float) -> None:
+    """The dead turn will not be re-run. If it was driving an active /goal, park the goal as an
+    interruption pause so every client shows a goal it can resume instead of one that claims to be
+    working. The resume may have been answered already (deferred hydration), so publish the change."""
+    try:
+        from hermes_cli.goals import GoalManager
+        with _session_profile_runtime_scope(session, hydrate_secrets=False):
+            mgr = GoalManager(session_id=session_key)
+            if not mgr.state or mgr.state.created_at > started_at or session.get("running"):
+                return  # the dead turn cannot own a newer goal or a new turn
+            with mgr.unless_replaced():
+                parked = mgr.mark_interrupted() is not None and not mgr.superseded
+    except Exception:
+        logger.debug("could not park the interrupted goal of %s", session_key, exc_info=True)
+        return
+    if parked:
+        logger.info("goal of session %s parked as interrupted: its turn died and was not auto-continued", session_key)
+        _publish_session_control_snapshot(sid, session, only_if_present=True)
+
+
+def _resume_interrupted_goal(sid: str, session: dict) -> None:
+    """Only a person's admitted prompt picks up a crash pause, never an automatic wakeup."""
+    if not (key := session.get("session_key")):
+        return
+    try:
+        from hermes_cli.goals import GoalManager
+        with _session_profile_runtime_scope(session, hydrate_secrets=False):
+            mgr = GoalManager(session_id=key)
+            with mgr.unless_replaced():
+                resumed = mgr.resume_for_user_input() and not mgr.superseded
+        if resumed:
+            _publish_session_control_snapshot(sid, session, only_if_present=True)
+    except Exception:
+        logger.debug("could not resume the interrupted goal of %s", key, exc_info=True)
+
+
 def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> dict | None:
     """Kick off a continuation turn for a crash-interrupted session (session.resume cold paths). Returns a descriptor
     for the resume payload when scheduled, else None. The turn runs on a background thread after the deferred agent
@@ -86,6 +122,8 @@ def _maybe_schedule_auto_continue(sid: str, session: dict, session_key: str) -> 
     age = time.time() - marker["started_at"]
     if not enabled or age > freshness_secs or marker["attempts"] >= max_attempts:
         clear_turn_marker(home, session_key)  # stale/disabled/crash-looping: a manual message continues
+        if writer_state == "dead":
+            _park_interrupted_goal(sid, session, session_key, marker["started_at"])
         return None
     if session.get("_auto_continue_scheduled"):
         return None
@@ -587,6 +625,9 @@ def _handle_busy_submit(rid, sid: str, session: dict, text: Any, transport: Any,
             if not (turn_author or display_kind):
                 # One merged text slot can straddle a question. Keep its original submissions.
                 envelope.setdefault("_goal_replies", []).append((submitted_at, text))
+            if display_kind is None and turn_author is None:
+                # In memory only. Do not revive the goal for the still-running turn.
+                envelope["_user_input"] = True
             _persist_queued_user_row(session, envelope, display_kind)
         session["last_active"] = time.time()
     # Attachments need their own model invocation: queue without cancelling so the user gets both results in order.
@@ -675,6 +716,8 @@ def _drain_queued_prompt(rid, sid: str, session: dict) -> bool:
     author_kwargs = {"turn_author": batch[0]["turn_author"]} if batch[0].get("turn_author") else {}
     dispatch_failed = accepted = False
     try:
+        if any(envelope.get("_user_input") for envelope in batch):
+            _resume_interrupted_goal(sid, session)
         if not use_compute_host:
             accepted = _run_prompt_submit(rid, sid, session, text, **kwargs, **author_kwargs)
         elif (resp := _submit_prompt_to_compute_host(rid, sid, session, text, **kwargs)).get("error"):

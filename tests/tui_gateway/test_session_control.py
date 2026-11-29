@@ -103,6 +103,10 @@ def _forbid_dispatch(server, monkeypatch):
     monkeypatch.setitem(server._methods, "command.dispatch", forbidden)
 
 
+# The stored reason is wire: clients tell this pause apart by its "interrupted: " prefix.
+_INTERRUPTED = "interrupted: the app or its backend stopped before the turn could finish"
+
+
 def _save_goal(key, **overrides):
     from hermes_cli.goals import GoalState, save_goal
 
@@ -351,6 +355,51 @@ class TestDispatcherBackedMutations:
         prompt = server._goal_followup_after_turn("edit", entry, {"completed": True}, "complete", "work")
         assert prompt and "Goal: revised" in prompt and "missing row" in prompt
         assert GoalManager(key).state.turns_used == 1
+
+    def test_goal_resume_of_an_interrupted_goal_keeps_the_turns_already_spent(self, server, session):
+        """The crash-recovery click is the ordinary ``goal.resume`` action: same send envelope,
+        but nobody chose this pause, so the budget the goal already burned is not refunded."""
+        from hermes_cli.goals import GoalManager, load_goal
+
+        sid, key, _ = session
+        _save_goal(key, status="paused", turns_used=8, paused_reason=_INTERRUPTED)
+
+        response = _call(server, "session.control", session_id=sid, action="goal.resume")
+
+        dispatch = response["result"]["dispatch"]
+        assert dispatch["type"] == "send"
+        assert dispatch["message"] == GoalManager(key).next_continuation_prompt()
+        assert dispatch["display"] == "/goal resume"
+        goal = response["result"]["control"]["goal"]
+        assert (goal["status"], goal["turns_used"]) == ("active", 8)
+        assert "paused_reason" not in goal
+        assert load_goal(key).turns_used == 8
+
+    def test_goal_resume_of_a_deliberate_pause_keeps_remaining_budget(self, server, session):
+        sid, key, _ = session
+        _save_goal(key, status="paused", turns_used=8, paused_reason="user-paused")
+
+        response = _call(server, "session.control", session_id=sid, action="goal.resume")
+
+        assert response["result"]["control"]["goal"]["turns_used"] == 8
+
+    def test_interrupted_goal_passes_the_unchanged_wire_contract(self, server, session):
+        """Through the real dispatch path (param admission + strict result check): an interrupted
+        goal is an ordinary paused snapshot and its resume an action the contract already lists."""
+        sid, key, _ = session
+        _save_goal(key, status="paused", paused_reason=_INTERRUPTED)
+
+        def rpc(method, **params):
+            response = server.handle_request({"jsonrpc": "2.0", "id": "c", "method": method, "params": params})
+            assert "error" not in response, response
+            return response["result"]
+
+        goal = rpc("session.control.read", session_id=sid)["control"]["goal"]
+        assert (goal["status"], goal["paused_reason"]) == ("paused", _INTERRUPTED)
+        assert set(goal) <= {"title", "status", "turns_used", "max_turns", "contract", "subgoals", "gates",
+                             "created_at", "updated_at", "paused_reason", "last_verdict", "last_reason",
+                             "wait_barrier"}
+        assert rpc("session.control", session_id=sid, action="goal.resume")["control"]["goal"]["status"] == "active"
 
     def test_loop_pause_resume_stop_mutate_real_persisted_state(self, server, session):
         sid, key, _ = session
