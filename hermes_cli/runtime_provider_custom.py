@@ -979,7 +979,14 @@ def expand_direct_api_alias(provider: Optional[str], existing_base: Optional[str
     return "custom", (existing_base or "").strip() or get_secret_str("OPENAI_BASE_URL", "").strip().rstrip("/") or target_base
 
 
-def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Optional[str],
+def _explicit_key(value: str | Callable[[], str] | None) -> str | Callable[[], str]:
+    """Keep per-request token providers lazy; normalize only literal keys."""
+    if callable(value):
+        return value
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: str | Callable[[], str] | None,
                                   explicit_base_url: str) -> dict[str, Any]:
     """Bare ``custom`` + explicit base_url (e.g. a ``model_aliases:`` direct alias)."""
     rp = _rp()
@@ -987,8 +994,11 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     # Pool first — mirrors the named-custom path so bare `provider: custom` with a configured
     # custom_providers entry gets its api_key from the pool instead of env fallbacks. An explicit
     # launch key still wins over the pool (R2-M1).
-    explicit_key = (explicit_api_key or "").strip()
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(base_url, "custom", None)
+    explicit_key = _explicit_key(explicit_api_key)
+    has_explicit_key = callable(explicit_key) or rp.has_usable_secret(explicit_key)
+    declared, entry_key = _owning_entry_credential(rp, base_url)
+    # An owning command must not be replaced by a pool row seeded from its stale static key.
+    pool_result = None if has_explicit_key or callable(entry_key) else rp._try_resolve_from_custom_pool(base_url, "custom", None)
     if pool_result:
         pool_result["source"] = "direct-alias"
         return pool_result
@@ -998,14 +1008,13 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     # ``custom`` model.base_url (#67453); a same-URL entry with another key no longer lends its pool.
     # A ``providers:`` entry that owns the URL and declares a credential supplies it instead of
     # the host-gated env keys (on the entry's built-in's host those are another account's).
-    declared, entry_key = _owning_entry_credential(rp, base_url)
     model_cfg = rp._get_model_config()
     own_block = _is_model_base_url(model_cfg, base_url) and _clean(model_cfg.get("provider")).lower() == "custom"
     model_literal = _clean(model_cfg.get("api_key") or model_cfg.get("api")) if own_block else ""
-    candidates = [(explicit_api_key or "").strip(), "" if "${" in model_literal else model_literal,
+    candidates = [explicit_key, "" if "${" in model_literal else model_literal,
                   _model_cfg_key_env_for(model_cfg, base_url),
                   *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
-    api_key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
+    api_key = next((c for c in candidates if callable(c) or rp.has_usable_secret(c)), "") or entry_key
     return _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)
 
 
@@ -1027,7 +1036,7 @@ def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optio
     return None
 
 
-def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: Optional[str] = None,
+def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: Any = None,
                                   explicit_base_url: Optional[str] = None,
                                   target_model: Optional[str] = None, config=None) -> Optional[dict[str, Any]]:
     """Runtime for a llamacpp alias, a bare-custom direct alias, or a configured custom entry.
@@ -1058,13 +1067,16 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     base_url = ((explicit_base_url or "").strip() or custom_provider.get("base_url", "")).rstrip("/")
     if not base_url:
         return None
-    explicit_key = (explicit_api_key or "").strip()
+    explicit_key = _explicit_key(explicit_api_key)
+    has_explicit_key = callable(explicit_key) or rp.has_usable_secret(explicit_key)
     # The credential pool is the profile's auth store (``hermes auth add``), not config: a frozen
     # config snapshot still owes a pooled ``providers:`` entry its keys, or the turn ships the
     # ``no-key-required`` placeholder to a host that wants one (C11 pool rows). An explicit launch
     # key is the operator's credential for this route and wins over the pool (R2-M1). An entry
     # that names its own credential never borrows a same-named built-in's env-seeded pool rows.
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(
+    # A command is the entry's first credential, including over a pool row seeded
+    # from its stale api_key. Resolve it lazily below; a failed mint must not borrow that row.
+    pool_result = None if has_explicit_key or custom_provider.get("key_cmd") else rp._try_resolve_from_custom_pool(
         base_url, "custom", custom_provider.get("api_mode"),
         provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
     )
@@ -1078,7 +1090,7 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     # minted per request (short-lived bearers would go stale mid-session); both wire clients accept a
     # callable api_key (the Entra ID contract). A declared credential that resolves to nothing gets no
     # implicit host-gated env key: on the entry's built-in's host that is another account's key.
-    api_key: Any = explicit_key if rp.has_usable_secret(explicit_key) else _named_entry_key(
+    api_key: Any = explicit_key if has_explicit_key else _named_entry_key(
         rp, custom_provider, base_url, str(custom_provider.get("name", requested_provider) or "custom"))
     result = _custom_runtime(rp, base_url, api_key, custom_provider.get("api_mode"),
                              source=f"custom_provider:{custom_provider.get('name', requested_provider)}",
