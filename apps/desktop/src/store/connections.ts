@@ -20,6 +20,12 @@ import {
   noteConnectionSwitchFailure
 } from '@/store/desktop-connection-metrics'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import {
+  _resetForegroundPickForTests,
+  claimForegroundPick,
+  observeForegroundPicks,
+  settleForegroundPick
+} from '@/store/foreground-pick'
 import { supersedeGatewaySwitch } from '@/store/gateway-switch'
 import {
   $activeGatewayProfile,
@@ -177,7 +183,9 @@ export function _resetConnectionsForTests(): void {
   restoreAttempted = false
   switchRevision = 0
   tentativeRehome = null
+  abandonInFlight = null
   $pendingConnectionId.set(null)
+  _resetForegroundPickForTests()
 }
 
 // A gateway pick is a new-chat intent on THAT gateway: keep the registry
@@ -658,6 +666,20 @@ function restoreYields(options: SelectConnectionOptions, openedSession: string):
   return options.yieldToOpenedSession === true && openSessionKey() !== openedSession
 }
 
+/** The boot restore claims no foreground pick, but yields to one made while
+ *  it dials. Returns the unsubscribe (a no-op for a user pick). */
+function restoreYieldsToPicks(restoreOnBoot: boolean, revision: number): () => void {
+  if (!restoreOnBoot) {
+    return () => undefined
+  }
+
+  return observeForegroundPicks(() => {
+    if (revision === switchRevision) {
+      abandonPick()
+    }
+  })
+}
+
 /** The pick in flight loses ownership: its late steps see a newer revision. */
 function abandonPick(): void {
   abandonInFlight?.()
@@ -755,6 +777,30 @@ export async function selectConnection(connectionId: string, options: SelectConn
     return
   }
 
+  // A user pick is the newest foreground intent: it supersedes a rail profile
+  // pick that is still dialing, even when it only re-selects the live pair.
+  // A rail pick made after this one abandons it the same way (an overlapping
+  // source pick supersedes it through switchRevision instead). The silent boot
+  // restore is not a gesture and never supersedes one.
+  let ownRevision: null | number = null
+  let pickSignal: AbortSignal | null = null
+
+  const claimPick = () => {
+    if (!restoreOnBoot) {
+      pickSignal = claimForegroundPick(() => {
+        if (ownRevision !== null && ownRevision === switchRevision) {
+          abandonPick()
+        }
+      })
+    }
+  }
+
+  const settlePick = () => {
+    if (pickSignal) {
+      settleForegroundPick(pickSignal)
+    }
+  }
+
   const switching =
     pendingTarget !== null ||
     $showAllProfiles.get() ||
@@ -762,18 +808,27 @@ export async function selectConnection(connectionId: string, options: SelectConn
     currentProfile !== targetProfile
 
   if (!switching) {
+    claimPick()
+    settlePick()
     await rememberConnection(connectionId)
 
     return
   }
 
   if (pendingTarget === null && currentConnectionId === connectionId && currentProfile === targetProfile) {
+    claimPick()
+    settlePick()
     await settleLivePair(connectionId, targetProfile, restoreOnBoot, options.preserveRoute)
 
     return
   }
 
   const revision = ++switchRevision
+  ownRevision = revision
+  claimPick()
+
+  const stopObservingPicks = restoreYieldsToPicks(restoreOnBoot, revision)
+
   // A draft the user starts while this pick is in flight (a gateway group's
   // "+", a profile pick) is newer than it; the late re-home must not take it over.
   const draftIntent = currentNewChatIntent()
@@ -910,6 +965,8 @@ export async function selectConnection(connectionId: string, options: SelectConn
     noteConnectionSwitchFailure(targetConnection.kind, restoreOnBoot, failedStage, error, activation.signal.aborted)
     throw error
   } finally {
+    settlePick()
+    stopObservingPicks()
     releaseTentativeRehome(revision)
 
     if (revision === switchRevision) {

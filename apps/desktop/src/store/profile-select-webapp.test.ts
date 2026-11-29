@@ -16,6 +16,7 @@ const ensureGatewayForAgent = vi.fn(async (_connectionId: null | string, _profil
 const activeGatewayConnectionId = vi.fn<() => null | string>(() => null)
 
 vi.mock('@/store/gateway', () => ({
+  bareProfileNameStaysLocal: () => true,
   $gateway: atom<unknown>({ id: 'live-socket' }),
   activeGatewayConnectionId,
   activeGatewayProfileKey: () => ensureGatewayForProfile.mock.lastCall?.[0] ?? $activeGatewayProfile.get(),

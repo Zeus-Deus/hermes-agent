@@ -28,6 +28,8 @@ vi.mock('@/hermes', () => ({
 }))
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
+  // `/profile` activates through the pinned door; the legacy door here.
+  activatePinnedNewChatProfile: fixture.activate,
   ensureGatewayProfile: fixture.activate
 }))
 

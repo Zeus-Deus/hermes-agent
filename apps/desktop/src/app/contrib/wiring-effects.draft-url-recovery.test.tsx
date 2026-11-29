@@ -457,7 +457,7 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
       act(() => {
         newSessionInProfile('beta')
       })
-      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta'))
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta', expect.anything()))
 
       // Gateway reopens onto local/default while beta is still pending.
       rerender(
@@ -540,7 +540,7 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
       act(() => {
         newSessionInProfile('alpha')
       })
-      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('alpha'))
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('alpha', expect.anything()))
 
       // Gateway opens on local/default while local/alpha is pending.
       $gateway.set({ connectionState: 'open' } as ReturnType<typeof $gateway.get>)
@@ -637,7 +637,7 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
       act(() => {
         newSessionInProfile('beta')
       })
-      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta'))
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta', expect.anything()))
 
       rerender(
         <HashRouter>
@@ -807,7 +807,7 @@ describe('useBrowserDraftUrlSync reconnect, recovery, and history', () => {
       act(() => {
         newSessionInProfile('beta')
       })
-      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta'))
+      await waitFor(() => expect(ensureGatewayForProfile).toHaveBeenCalledWith('beta', expect.anything()))
 
       act(() => {
         setSelectedStoredSessionId('sess-1')
