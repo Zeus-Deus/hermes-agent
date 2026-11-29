@@ -347,9 +347,17 @@ class CLILoopsMixin:
         if sub in _STATUSBAR_SUBCOMMANDS:
             rest = parts[2] if len(parts) > 2 else ""
             return getattr(self, _STATUSBAR_SUBCOMMANDS[sub])(f"/{sub} {rest}".strip())
+        if sub == "legend":
+            from hermes_cli.cli_status_bar_legend import print_legend
+            print_legend(self)
+            return
         self._status_bar_visible = not self._status_bar_visible
         self._console_print(
             f"  {t('cli.display.status_bar_visible') if self._status_bar_visible else t('cli.display.status_bar_hidden')}")
+
+    def _handle_mouse_command(self, cmd_original: str):
+        from hermes_cli.cli_mouse import handle_mouse_command
+        handle_mouse_command(self, cmd_original)
 
     def _cmd_update(self, cmd_original: str) -> bool:
         # A truthy result means the process is relaunching — leave the REPL.
