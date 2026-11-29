@@ -465,6 +465,19 @@ export const enRedesign: RedesignOverlay = {
   },
   skills: {
     plugins: {
+      fleet: {
+        updateAllTip: (installs: number, plugins: number) =>
+          `${plugins === 1 ? '1 plugin' : `${plugins} plugins`} out of date in ${installs === 1 ? '1 agent' : `${installs} agents`} across your machines`,
+        summary: (installs: number, gateways: number) =>
+          `${installs === 1 ? '1 agent' : `${installs} agents`} on ${gateways === 1 ? '1 machine' : `${gateways} machines`} run an older version.`,
+        summaryDone: (installs: number) =>
+          `Updated ${installs === 1 ? '1 agent' : `${installs} agents`}. Restart those machines to load the new version.`,
+        thisProfile: '· this agent',
+        consentBody: (names: string, installs: number) =>
+          `The new catalog pin of ${names} adds surfaces the installed version does not have. Approving applies it to ${installs === 1 ? '1 agent' : `${installs} agents`}:`,
+        finished: (installs: number) =>
+          `Updated ${installs === 1 ? '1 agent' : `${installs} agents`}. Restart those machines to apply.`
+      },
       agentBlurb:
         'Add tools, hooks, and providers to the selected agent. Changes take effect after you restart Hermes.',
       halfDesktopHint: 'this app, same for every agent',
