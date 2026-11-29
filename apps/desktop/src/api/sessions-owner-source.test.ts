@@ -23,6 +23,7 @@ vi.mock('@/lib/legacy-session-owner-backfill', () => ({ maybeBackfillLegacySessi
 vi.mock('@/store/transcript-tail', () => ({ pageHonorsLatestOrder: () => true, recordTranscriptTail: vi.fn() }))
 
 const client = await import('./client')
+const backfill = await import('@/lib/legacy-session-owner-backfill')
 
 const { listAllProfileSessions, listSidebarSessions, listSessions } = await import('./sessions')
 
@@ -63,6 +64,8 @@ describe('session pages keep the source that served them', () => {
     const result = await inflight
 
     expect(result.sessions[0]?.connection_id).toBeUndefined()
+    // The durable owner backfill aims at the store that served the page too.
+    expect(backfill.maybeBackfillLegacySessionOwners).toHaveBeenCalledWith(null)
   })
 
   it('keeps a remote page owned by that source after the window returns to the local pool', async () => {
@@ -79,6 +82,7 @@ describe('session pages keep the source that served them', () => {
     const result = await inflight
 
     expect(result.sessions[0]?.connection_id).toBe('nailde')
+    expect(backfill.maybeBackfillLegacySessionOwners).toHaveBeenCalledWith('nailde')
   })
 
   it('never overrides an owner the serving backend already stamped', async () => {

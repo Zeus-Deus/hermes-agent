@@ -184,8 +184,7 @@ import {
   ambientResumeConnectionId,
   openResumeGateway,
   primaryResumeParams,
-  rememberResolvedResumeOwner,
-  resolveResumeOwner
+  resolveResumeRoute
 } from './resume-owner'
 import {
   livePromptStreamId,
@@ -1337,15 +1336,14 @@ export function useSessionActions({
         return
       }
 
-      const { resolvedConnectionId, sessionOwner } = resolveResumeOwner(
+      const { resolvedConnectionId, restConnectionId, sessionOwner } = resolveResumeRoute(
+        storedSessionId,
         ownerRoute,
         storedForProfile,
         ambientConnectionId
       )
 
-      rememberResolvedResumeOwner(storedSessionId, ownerRoute, storedForProfile, sessionOwner)
-
-      const sessionRestScope = transcriptRestScope(ownerRoute, storedForProfile, ambientConnectionId)
+      const sessionRestScope = transcriptRestScope(ownerRoute, storedForProfile, restConnectionId)
       provisional.paint(sessionRestScope)
 
       await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile)

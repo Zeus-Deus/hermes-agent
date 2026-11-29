@@ -28,6 +28,7 @@ import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { isMissingConnectionError, isMissingProfileError, isStalledDialError } from '@/store/gateway-dial-failures'
 import { isKeptRoute, keptRouteOpened } from '@/store/gateway-kept-routes'
+import { ridesPrimaryBackend as ridesPrimaryBackendFor } from '@/store/gateway-primary-rider'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
 import { gatewayState } from '@/store/gateway-registry-state'
@@ -45,6 +46,7 @@ import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { setConnection, setGatewayState } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
+export { bareProfileNameStaysLocal, namedPickConnectionId } from '@/store/gateway-primary-route'
 
 // ── Multi-profile gateway routing ──────────────────────────────────────────
 // Concurrent sessions across profiles need concurrent sockets: the renderer's
@@ -266,55 +268,8 @@ function isPrimaryRegistryRoute(connectionId: null | string, profile: string): b
   return normKey(profile) === g.primaryProfile && Boolean(id) && id === primaryConnectionId()
 }
 
-/** True when `connectionId` is the window's already-attached source AND main
- *  says `profile` rides the backend that source's primary socket is already
- *  connected to — a one-host-many-profiles remote (`sharedRemote`, #96493) or
- *  the one local host backend that serves every local profile under
- *  multiplex-only (`sharedPrimary`, #118246). Either way a registry secondary
- *  would be a SECOND WebSocket to the SAME process: on a remote it accept/closes
- *  in ~30ms and never runs `session.create`; on the local host backend it joins
- *  the chat's transport fan-out and the renderer receives every event twice
- *  (garbled streaming text + a duplicate interim bubble, #120005). Isolated
- *  SSH/pooled backends (neither flag) still get their own secondary. */
-async function ridesPrimaryBackend(connectionId: null | string, profile: string): Promise<boolean> {
-  const id = String(connectionId ?? '').trim()
-  const key = normKey(profile)
-
-  if (!id || id !== primaryConnectionId()) {
-    return false
-  }
-
-  if (isPrimaryRegistryRoute(id, key)) {
-    return false
-  }
-
-  const desktop = window.hermesDesktop
-
-  if (!desktop?.getConnectionFor) {
-    return false
-  }
-
-  // Local owner routes need the pooled registry dial's budget: keep one probe alive rather than
-  // timing out and repeating the same dial. Remote probe failures still ride the primary.
-  try {
-    const conn = await withTimeout(
-      desktop.getConnectionFor({ connectionId: id, profile: key }),
-      $primaryGatewayRoute.get().mode === 'local' ? SOURCE_SWITCH_DIAL_TIMEOUT_MS : RECONNECT_ATTEMPT_TIMEOUT_MS,
-      `Timed out resolving the backend route for "${key}"`
-    )
-
-    return conn?.sharedRemote === true || conn?.sharedPrimary === true
-  } catch (error) {
-    // A failed remote probe rides primary to avoid a ghost socket (#96493).
-    // A local probe must fail closed: guessing primary can mint a session on the
-    // wrong owner (#101416), while a second dial can duplicate the host socket (#120005).
-    if ($primaryGatewayRoute.get().mode === 'local') {
-      throw error
-    }
-
-    return true
-  }
-}
+const ridesPrimaryBackend = (connectionId: null | string, profile: string): Promise<boolean> =>
+  ridesPrimaryBackendFor(connectionId, profile, isPrimaryRegistryRoute)
 
 async function requestOnPrimaryGateway<T>(
   method: string,
@@ -1646,7 +1601,15 @@ export async function openGatewayForAgent(
 export async function ensureGatewayForAgent(
   connectionId: null | string,
   profile: string,
-  { signal }: { signal?: AbortSignal } = {}
+  {
+    rethrowDialError = false,
+    signal
+  }: {
+    /** An interactive pick needs the dial's own error (a 401 offers "Update
+     *  token" for a per-profile remote override), not a bare `false`. */
+    rethrowDialError?: boolean
+    signal?: AbortSignal
+  } = {}
 ): Promise<boolean> {
   const scope = registryBackendScopeKey(connectionId, profile)
 
@@ -1655,7 +1618,7 @@ export async function ensureGatewayForAgent(
       return false
     }
 
-    await ensureGatewayForProfile(profile)
+    await ensureGatewayForProfile(profile, { signal })
 
     return !signal?.aborted
   }
@@ -1686,14 +1649,17 @@ export async function ensureGatewayForAgent(
   // activation would fail (#89622).
   entry.activationLeaseUntil = Date.now() + ACTIVATION_LEASE_MS
 
+  let dialError: unknown = undefined
+
   if (!isOpen(entry.gateway)) {
     clearTimer(entry)
     entry.reconnectAttempt = 0
 
     try {
       await openSecondary(entry)
-    } catch {
+    } catch (error) {
       scheduleReconnect(entry)
+      dialError = error
     }
   }
 
@@ -1704,6 +1670,10 @@ export async function ensureGatewayForAgent(
   // right to move the foreground route when that work eventually settles.
   if (signal?.aborted) {
     return false
+  }
+
+  if (rethrowDialError && dialError !== undefined) {
+    throw dialError
   }
 
   // A source edit/remove may dispose this entry while its dial is still in
@@ -1731,7 +1701,10 @@ export async function ensureGatewayForAgent(
 // primary is a no-op fast path. Background sockets are never closed here.
 // `keepShown`: the window already shows `profile` and stays on it even when its
 // route is the shared primary socket (redialProfileGateway).
-export async function ensureGatewayForProfile(profile: string, { keepShown = false } = {}): Promise<void> {
+export async function ensureGatewayForProfile(
+  profile: string,
+  { keepShown = false, signal }: { keepShown?: boolean; signal?: AbortSignal } = {}
+): Promise<void> {
   const key = normKey(profile)
   const activationEpoch = beginGatewayActivation()
 
@@ -1748,6 +1721,13 @@ export async function ensureGatewayForProfile(profile: string, { keepShown = fal
   // $activeGatewayProfile still moves to `key`. A failed route lookup rejects
   // here and fails the switch; it is never retried as a secondary dial.
   const shared = await sharedPrimaryConnection(key)
+
+  // A superseded pick keeps its dial (the socket stays useful) but loses the
+  // right to move the foreground route: a newer pick that took a fast path
+  // starts no activation epoch of its own to outrank this one.
+  if (signal?.aborted) {
+    return
+  }
 
   if (shared) {
     if (applyActive(g.primaryProfile, activationEpoch, keepShown ? key : undefined) && keepShown) {
@@ -1797,6 +1777,7 @@ export async function ensureGatewayForProfile(profile: string, { keepShown = fal
   // is set before the dial completes, so a transient first-dial failure must
   // not count as a successful activation (issue #92265).
   if (
+    !signal?.aborted &&
     entry.wantOpen &&
     g.secondaries.get(key) === entry &&
     isOpen(entry.gateway) &&

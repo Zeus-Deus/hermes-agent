@@ -47,6 +47,33 @@ describe('maybeBackfillLegacySessionOwners (one-shot per scope)', () => {
   })
 })
 
+describe('maybeBackfillLegacySessionOwners (serving scope)', () => {
+  beforeEach(async () => {
+    api.mockReset()
+    api.mockResolvedValue({ ok: true, profile: 'default', stamped: 0 })
+    const { resetLegacyOwnerBackfillAttempts } = await import('./legacy-session-owner-backfill')
+    resetLegacyOwnerBackfillAttempts()
+  })
+
+  // The ambient route is gw-b (mock above): a page the local pool served
+  // before the switch must not post its backfill on gw-b's ambient route.
+  it('skips a primary-pool page whose ambient route has moved since the request', async () => {
+    const { maybeBackfillLegacySessionOwners } = await import('./legacy-session-owner-backfill')
+    maybeBackfillLegacySessionOwners(null)
+    await Promise.resolve()
+
+    expect(api).not.toHaveBeenCalled()
+  })
+
+  it('aims a registered-source page at the source that served it', async () => {
+    const { maybeBackfillLegacySessionOwners } = await import('./legacy-session-owner-backfill')
+    maybeBackfillLegacySessionOwners('gw-b')
+    await Promise.resolve()
+
+    expect(api).toHaveBeenCalledWith(expect.objectContaining({ connectionId: 'gw-b' }))
+  })
+})
+
 describe('resolveLegacyOwnerBackfillScope (#94724 single-match owner backfill)', () => {
   it('targets the serving registered connection (the backend that serves a page owns its rows)', () => {
     const scope = resolveLegacyOwnerBackfillScope({

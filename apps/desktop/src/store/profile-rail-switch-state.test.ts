@@ -80,8 +80,11 @@ describe('rail switch failure', () => {
     expect($profileSwitchPending.get()).toBe('designer')
 
     first.reject(new Error('late'))
-    await vi.waitFor(() => expect(notifyError).toHaveBeenCalled())
+    await new Promise(resolve => setTimeout(resolve, 0))
 
+    // A newer pick owns the outcome: the superseded attempt's failure is moot,
+    // so it raises no toast either (selectConnection's contract too).
+    expect(notifyError).not.toHaveBeenCalled()
     expect($profileSwitchPending.get()).toBe('designer')
     expect($profileSwitchFailure.get()).toBeNull()
   })

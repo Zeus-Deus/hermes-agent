@@ -47,16 +47,30 @@ function scopeKey(connectionId: null | string, profile: null | string): string {
  * synchronous-cheap on the no-op paths (no registry topology, scope already
  * attempted) and never blocks or fails the list request that triggered it.
  */
-export function maybeBackfillLegacySessionOwners(): void {
+export function maybeBackfillLegacySessionOwners(
+  servingConnectionId: null | string | undefined = getApiRequestConnection()
+): void {
+  // `servingConnectionId` is the scope the page was REQUESTED on, captured
+  // before its await: a source switch that lands mid-flight must not aim the
+  // durable write at the incoming source.
   const scope = resolveLegacyOwnerBackfillScope({
     hasRegistryTopology: hasRegistryTopology(),
     registryConnectionIds: ($connectionsRegistry.get()?.connections ?? []).map(
       (connection: { id: string }) => connection.id
     ),
-    servingConnectionId: getApiRequestConnection()
+    servingConnectionId
   })
 
   if (!scope) {
+    return
+  }
+
+  // A primary-pool scope posts on the ambient route (no connection id). If
+  // the ambient route moved since the page was requested, that is no longer
+  // the store that served it: skip; the next page on that store retries.
+  const sameAmbient = (servingConnectionId ?? '').trim() === (getApiRequestConnection() ?? '').trim()
+
+  if (!scope.connectionId && !sameAmbient) {
     return
   }
 

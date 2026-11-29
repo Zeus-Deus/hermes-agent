@@ -214,7 +214,7 @@ describe('switch assurances follow the send owner', () => {
 
     try {
       act(() => selectProfile('alpha'))
-      await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('alpha'))
+      await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('alpha', expect.anything()))
       vi.useFakeTimers()
       act(() => selectProfile('beta'))
       act(() => vi.advanceTimersByTime(SWITCH_STALLED_MS))
@@ -286,7 +286,7 @@ describe('switch assurances follow the send owner', () => {
 
     try {
       selectProfile('alpha')
-      await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('alpha'))
+      await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('alpha', expect.anything()))
       selectProfile('default')
     } finally {
       blocked.resolve()
@@ -358,7 +358,7 @@ describe('retry belongs to its fresh-draft intent', () => {
     fixture.activeConnection = 'other-host'
     act(() => $profileSwitchFailure.get()!.retry())
     await vi.waitFor(() => expect($profileSwitchPending.get()).toBeNull())
-    expect(fixture.ensureAgent).toHaveBeenLastCalledWith('homelab', 'ops')
+    expect(fixture.ensureAgent).toHaveBeenLastCalledWith('homelab', 'ops', expect.anything())
     expect(fixture.activeConnection).toBe('homelab')
   })
 
@@ -370,7 +370,7 @@ describe('retry belongs to its fresh-draft intent', () => {
 
     try {
       act(() => selectProfile('ops'))
-      await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('ops'))
+      await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('ops', expect.anything()))
       act(() => {
         if (replacement === 'same-profile draft') {
           actions.result.current.selectSidebarItem({ action: 'new-session' } as never)

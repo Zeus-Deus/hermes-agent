@@ -1,7 +1,13 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 
 import type { SessionInfo } from '@/hermes'
-import { activeGatewayConnectionId, isActivePrimary, openGatewayForAgent, openGatewayForProfile } from '@/store/gateway'
+import {
+  activeGatewayConnectionId,
+  bareProfileNameStaysLocal,
+  isActivePrimary,
+  openGatewayForAgent,
+  openGatewayForProfile
+} from '@/store/gateway'
 import { $showAllProfiles, ensureGatewayAgent, ensureGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection, setSessionOwnerHint } from '@/store/session'
 import type { SessionOwnerScope, SessionProfileRoute } from '@/store/session-request-router'
@@ -25,6 +31,36 @@ export function ambientResumeConnectionId(): string {
   return ambientConnection?.mode === 'remote' || (ambientConnection?.registryScoped && !isActivePrimary())
     ? ambientConnection.connectionId?.trim() || ''
     : ''
+}
+
+/**
+ * The source an OWNERLESS row resumes on — no captured route, no
+ * `connection_id`, nothing remembered, and no ambient source captured before
+ * the metadata lookup. Read at dial time: the capture can predate a source
+ * switch that has since landed.
+ *
+ * Such a row cannot prove it belongs to this machine. The bare profile door
+ * resolves the name against the PRIMARY route, and every source exposes
+ * `default`, so reaching it while a registry connection is in front re-homes
+ * the window onto the primary: the pick that put it there is undone and the
+ * sidebar follows it back to that machine's sessions. The row resumes on the
+ * source the window is looking at instead — This device included once the
+ * app's primary is remote, where the bare door would hand a This-device
+ * profile to the remote. '' keeps the bare door: the local pool under a local
+ * primary, an unpublished source, and the All-profiles browse view, whose
+ * aggregate rows do not belong to whichever source is in front.
+ *
+ * The resume resolves this ONCE and uses the pair for the dial, the
+ * transcript scope and every session RPC, so they cannot disagree.
+ */
+export function ownerlessResumeConnectionId(): string {
+  if ($showAllProfiles.get()) {
+    return ''
+  }
+
+  const active = (activeGatewayConnectionId() ?? '').trim()
+
+  return active && (active !== LOCAL_CONNECTION_ID || !bareProfileNameStaysLocal()) ? active : ''
 }
 
 /**
@@ -81,6 +117,29 @@ export function rememberResolvedResumeOwner(
 }
 
 /**
+ * The one owner a resume uses for the dial, the transcript scope and every
+ * session RPC: an ownerless row resumes on the source in front, never the
+ * bare profile door (ownerlessResumeConnectionId). That fallback is a routing
+ * choice for this resume, not evidence of the row's owner, so it is never
+ * persisted as a hint.
+ */
+export function resolveResumeRoute(
+  storedSessionId: string,
+  ownerRoute: SessionProfileRoute | undefined,
+  storedForProfile: SessionInfo | undefined,
+  ambientConnectionId: string
+): { resolvedConnectionId: string; restConnectionId: string; sessionOwner: SessionOwnerScope } {
+  const restConnectionId = ambientConnectionId || ownerlessResumeConnectionId()
+  const { resolvedConnectionId, sessionOwner } = resolveResumeOwner(ownerRoute, storedForProfile, restConnectionId)
+
+  if (restConnectionId === ambientConnectionId) {
+    rememberResolvedResumeOwner(storedSessionId, ownerRoute, storedForProfile, sessionOwner)
+  }
+
+  return { resolvedConnectionId, restConnectionId, sessionOwner }
+}
+
+/**
  * Dial the backend that owns a resumed session.
  *
  * All-profiles / plugin navigation must not steal chrome API-home: dial the
@@ -102,20 +161,12 @@ export async function openResumeGateway(
   } else if (resolvedConnectionId) {
     await ensureGatewayAgent(resolvedConnectionId, ownerRoute?.profile || sessionProfile || 'default')
   } else {
-    // An ownerless row — no captured route, no `connection_id`, nothing
-    // remembered — cannot prove it belongs to this machine. The bare profile
-    // door resolves the name against the PRIMARY route, and every source
-    // exposes `default`, so reaching it while a registry connection is in front
-    // re-homes the window onto the local gateway: the pick that put it there is
-    // undone and the sidebar follows it back to this machine's sessions. An
-    // ownerless row resumed on the source the window is already looking at
-    // keeps that source; the local pool (and an unpublished source) keeps the
-    // profile door unchanged.
-    const profile = ownerRoute?.profile || sessionProfile || 'default'
-    const activeConnection = activeGatewayConnectionId()
+    // Ownerless and no source in front that could own it (see
+    // ownerlessResumeConnectionId, which the caller already consulted).
+    const fallbackConnectionId = ownerlessResumeConnectionId()
 
-    if (activeConnection && activeConnection !== LOCAL_CONNECTION_ID) {
-      await ensureGatewayAgent(activeConnection, profile)
+    if (fallbackConnectionId) {
+      await ensureGatewayAgent(fallbackConnectionId, ownerRoute?.profile || sessionProfile || 'default')
     } else {
       await ensureGatewayProfile(sessionProfile)
     }

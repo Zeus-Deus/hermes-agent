@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { BACKEND_BOOT_WAIT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '@/lib/with-timeout'
+import { claimForegroundPick } from '@/store/foreground-pick'
 
 import { deferred } from '../test/deferred'
 
@@ -696,6 +697,55 @@ describe('selectConnection', () => {
       expect($connection.get()?.connectionId).toBe('work-vps')
       expect($newChatConnectionId.get()).toBe('work-vps')
       expect($newChatProfile.get()).toBe('default')
+    })
+
+    // A rail profile pick claims the same foreground slot: a source switch
+    // still waiting for its turn must not land over it afterwards.
+    it('a newer rail pick abandons a source switch that has not activated yet', async () => {
+      const homelabTurn = deferred()
+
+      setConnectionsRegistry(registry)
+      $connection.set({ connectionId: 'local', mode: 'local' })
+      serializeActivations(new Set(), { 'homelab:turn': homelabTurn.promise })
+
+      const first = selectConnection('homelab').then(
+        () => 'resolved',
+        (error: Error) => error.message
+      )
+
+      await vi.waitFor(() => expect(ensureGatewayAgent).toHaveBeenCalledTimes(1))
+      expect($pendingConnectionId.get()).toBe('homelab')
+
+      claimForegroundPick()
+      expect($pendingConnectionId.get()).toBeNull()
+
+      homelabTurn.resolve()
+
+      expect(await first).toBe('resolved')
+      expect($connection.get()?.connectionId).toBe('local')
+    })
+
+    // The silent boot restore claims nothing but yields to a pick made while
+    // it is still waiting to activate.
+    it('a rail pick made during a boot restore abandons the restore', async () => {
+      const homelabTurn = deferred()
+
+      setConnectionsRegistry(registry)
+      $connection.set({ connectionId: 'local', mode: 'local' })
+      serializeActivations(new Set(), { 'homelab:turn': homelabTurn.promise })
+
+      const restore = selectConnection('homelab', { restore: true }).then(
+        () => 'resolved',
+        (error: Error) => error.message
+      )
+
+      await vi.waitFor(() => expect(ensureGatewayAgent).toHaveBeenCalledTimes(1))
+
+      claimForegroundPick()
+      homelabTurn.resolve()
+
+      expect(await restore).toBe('resolved')
+      expect($connection.get()?.connectionId).toBe('local')
     })
 
     it('the first lands and the second fails: the draft stays on the first', async () => {

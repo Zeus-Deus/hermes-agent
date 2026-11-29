@@ -15,6 +15,7 @@ const ensureGatewayForAgent = vi.fn(async (_connectionId: null | string, _profil
 const activeGatewayConnectionId = vi.fn<() => null | string>(() => null)
 
 vi.mock('@/store/gateway', () => ({
+  bareProfileNameStaysLocal: () => true,
   $gateway: atom<unknown>({ id: 'live-socket' }),
   activeGatewayConnectionId,
   activeGatewayProfileKey: () => ensureGatewayForProfile.mock.lastCall?.[0] ?? $activeGatewayProfile.get(),
@@ -32,7 +33,7 @@ vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarma
 const { $activeGatewayProfile, selectProfile } = await import('./profile')
 const { installBrowserDesktopBridge } = await import('@/lib/browser-desktop-bridge')
 
-const bootstrap = window as Window & { __HERMES_BASE_PATH__?: string; }
+const bootstrap = window as Window & { __HERMES_BASE_PATH__?: string }
 const savedDefault = { connectionId: 'local', profile: 'research' }
 const urlProfile = () => new URLSearchParams(window.location.search).get('profile')
 
