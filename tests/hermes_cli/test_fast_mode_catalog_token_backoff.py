@@ -50,7 +50,7 @@ def test_saved_picker_does_not_reuse_an_expired_command_token(monkeypatch, ttl):
         tiers = [{"id": "ultrafast"}] if auth == "Bearer test-key-1" else []
         return httpx.Response(200, json={"models": [{"slug": "gpt-6.2-sol", "service_tiers": tiers}]})
 
-    monkeypatch.setattr(command_token_source, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(command_token_source.hermes_time, "deadline_clock", lambda: clock.now)
     monkeypatch.setattr(command_token_source, "_mint", mint)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
     assert resolve_fast_mode_overrides("gpt-6.2-sol", tier="ultrafast", **route) == {"service_tier": "ultrafast"}
@@ -127,7 +127,7 @@ def test_stream_rechecks_catalog_before_sending_with_a_rotating_token(monkeypatc
         entry = {**cfg["providers"]["example"], "capabilities": {"fast_mode": manual}}
         (get_hermes_home() / "config.yaml").write_text(yaml.safe_dump({"providers": {"example": entry}}))
 
-    monkeypatch.setattr(command_token_source, "time", SimpleNamespace(monotonic=lambda: clock.now))
+    monkeypatch.setattr(command_token_source.hermes_time, "deadline_clock", lambda: clock.now)
     monkeypatch.setattr(command_token_source, "_mint", mint)
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", respond)
     source = command_token_source.CommandTokenSource(command)
