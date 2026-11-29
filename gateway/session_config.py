@@ -232,19 +232,25 @@ async def model_options(connection, ref, params):
     provider = getattr(agent, 'provider', None) or (policy.provider if policy else None)
     model = getattr(agent, 'model', None) or (policy.model if policy else None)
     base_url = getattr(agent, 'base_url', None) or (policy.base_url if policy else None)
+    api_mode = getattr(agent, 'api_mode', None)
 
     def discover():
         from gateway.run import _profile_runtime_scope
         from hermes_cli.inventory import load_picker_context, build_model_options_payload
         with _profile_runtime_scope(Path(connection.authority.profile_id)):
             ctx = load_picker_context()
+            mode = api_mode
+            if not mode and policy is not None and not policy.follows_profile:
+                model_cfg = policy.config(secrets=False).get('model')
+                mode = model_cfg.get('api_mode') if isinstance(model_cfg, dict) else None
             selected = provider
             if selected == 'custom':
                 from hermes_cli.runtime_provider import canonical_custom_identity
                 selected = canonical_custom_identity(base_url=base_url, config_provider=ctx.current_provider, model=model,
                                                      requested=getattr(agent, 'requested_provider', None)) or selected
             return build_model_options_payload(ctx.with_overrides(current_provider=selected,
-                current_model=model, current_base_url=base_url), **{k: params[k] for k in flags & params.keys()})
+                current_model=model, current_base_url=base_url, current_api_mode=mode),
+                **{k: params[k] for k in flags & params.keys()})
     return await asyncio.to_thread(discover)
 
 

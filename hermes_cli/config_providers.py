@@ -556,7 +556,19 @@ def custom_fast_mode_entry(provider: Any, base_url: Any, config: Optional[dict[s
     matches = [e for e in entries.values() if target and normalize_route_base_url(e["base_url"]) == target]
     modes = {(e.get("capabilities") or {}).get("fast_mode") for e in matches}
     if modes == {True}:
-        return matches[0]
+        # Legacy static policy is agreed by the URL, but its wire format is
+        # that of the selected route, not whichever alias was listed first.
+        if path is None:
+            path = (named_custom_provider_config_path(name, config) if name not in ("", "custom")
+                    else custom_provider_config_path_for_url(base_url, config))
+        if path is not None:
+            entry = entries.get(path)
+            return entry if entry in matches else None
+        if name.startswith("custom:"):
+            return None  # An explicit but unresolved route cannot borrow this URL's declaration.
+        if len({str(e.get("api_mode") or "").lower() for e in matches}) == 1:
+            return matches[0]
+        return None
     if modes != {"catalog"} or not name:
         return None
     if path is None:
@@ -610,10 +622,14 @@ def _with_fast_mode(raw: dict, entry: dict) -> dict:
 
 
 def custom_provider_fast_mode_opt_in(
-    provider: Any, base_url: Any, config: Optional[dict[str, Any]] = None) -> bool:
+    provider: Any, base_url: Any, config: Optional[dict[str, Any]] = None, *, api_mode: Optional[str] = None,
+) -> bool:
     """Whether an endpoint explicitly enables static, model-gated fast mode."""
     entry = custom_fast_mode_entry(provider, base_url, config)
-    return bool(entry and entry["capabilities"]["fast_mode"] is True)
+    if not entry or entry["capabilities"]["fast_mode"] is not True:
+        return False
+    declared = str(entry.get("api_mode") or "").lower()
+    return not (api_mode and declared and declared != api_mode)
 
 
 def get_custom_provider_context_length(

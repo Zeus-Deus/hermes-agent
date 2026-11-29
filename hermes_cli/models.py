@@ -1266,11 +1266,13 @@ def resolve_fast_mode_overrides(
 ) -> dict[str, Any] | None:
     """Return the requested route tier, using only fresh cached automatic offers if probing is disabled."""
     from agent.codex_service_tiers import custom_catalog_tiers
-    from hermes_cli.config_providers import custom_fast_mode_entry
+    from hermes_cli.config_providers import _canonical_api_mode, custom_fast_mode_entry
     from hermes_cli.models_fast_regions import first_party_fast_mode_route, first_party_fast_host
 
     if normalize_provider(provider) == "bedrock":
         return bedrock_fast_mode_overrides(model_id, base_url, tier)
+    mode = _canonical_api_mode(api_mode).lower() if isinstance(api_mode, str) else ""
+    entry = None
     if (provider or base_url) and not first_party_fast_mode_route(model_id, provider, base_url, tier):
         if first_party_fast_host(base_url):
             return None
@@ -1278,16 +1280,28 @@ def resolve_fast_mode_overrides(
         if not entry:
             return None
         if entry["capabilities"]["fast_mode"] == "catalog":
-            if api_mode and api_mode != "codex_responses":
+            if mode and mode != "codex_responses":
                 return None
             wanted = "ultrafast" if tier == "ultrafast" else "priority"
             tiers = custom_catalog_tiers(entry, model_id or "", runtime_key=access_token, probe=catalog_probe)
             return {"service_tier": wanted} if wanted in tiers else None
+        declared = str(entry.get("api_mode") or "").lower()
+        if declared and mode and declared != mode:
+            return None
+        mode = mode or declared
     if not model_supports_fast_mode(model_id):
+        return None
+    if _is_anthropic_fast_model(model_id):
+        # Claude Fast is a Messages body field, not a Responses/Chat tier.
+        # On custom endpoints an opt-in alone doesn't establish the protocol.
+        return {"speed": "fast"} if tier != "ultrafast" and (
+            mode == "anthropic_messages" or (not mode and entry is None)) else None
+    if mode == "anthropic_messages" or (entry is not None and mode not in (
+            "", "chat_completions", "codex_responses")):
         return None
     if tier == "ultrafast":
         return {"service_tier": "ultrafast"} if model_supports_ultrafast(model_id) else None
-    return {"speed": "fast"} if _is_anthropic_fast_model(model_id) else {"service_tier": "priority"}
+    return {"service_tier": "priority"}
 
 
 def _model_dedup_key(model_id: str) -> str:

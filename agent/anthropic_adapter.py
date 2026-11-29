@@ -218,18 +218,18 @@ def _forbids_sampling_params(model: str) -> bool:
 
 
 def _supports_fast_mode(model: str) -> bool:
-    """True for models accepting ``speed: "fast"`` (Opus 4.8 / Opus 5 / Opus 5.5, Claude API only).
+    """True for models accepting ``speed: "fast"`` on compatible Messages routes.
     The list lives in ``agent.model_metadata`` so the wire gate and the ``/fast`` toggle agree."""
     from agent.model_metadata import is_anthropic_fast_mode_model
 
     return is_anthropic_fast_mode_model(model)
 
 
-def _fast_mode_opted_in(base_url: str | None) -> bool:
-    """True when the custom endpoint at *base_url* opted in to fast-mode params."""
+def _fast_mode_opted_in(base_url: str | None, provider: str | None) -> bool:
+    """True when the selected Messages route opted in to its native speed field."""
     from hermes_cli.config_providers import custom_provider_fast_mode_opt_in
 
-    return custom_provider_fast_mode_opt_in(None, base_url)
+    return custom_provider_fast_mode_opt_in(provider, base_url, api_mode="anthropic_messages")
 
 
 # Beta headers safe on ordinary/native Anthropic requests. GA on Claude 4.6+ (harmless no-op
@@ -660,6 +660,7 @@ def build_anthropic_kwargs(
     reasoning_config: Optional[dict[str, Any]], tool_choice: Optional[str] = None,
     is_oauth: bool = False, preserve_dots: bool = False, context_length: Optional[int] = None,
     base_url: str | None = None, fast_mode: bool = False, drop_context_1m_beta: bool = False,
+    fast_mode_provider: str | None = None,
 ) -> dict[str, Any]:
     """Build kwargs for anthropic.messages.create(). ``max_tokens`` is the OUTPUT cap for one
     response; ``context_length`` is the TOTAL window (input + output). ``max_tokens=None`` uses the
@@ -668,7 +669,7 @@ def build_anthropic_kwargs(
     "max_tokens too large given prompt" and retry smaller (parse_available_output_tokens_from_error).
     ``is_oauth`` applies Claude Code compatibility transforms; ``preserve_dots`` keeps model-name
     dots (DashScope: qwen3.5-plus); a third-party ``base_url`` strips thinking signatures;
-    ``fast_mode`` adds ``extra_body.speed="fast"`` plus the fast-mode beta on native Anthropic only."""
+    ``fast_mode`` adds ``extra_body.speed="fast"`` and the Fast beta on native or opted-in Messages routes."""
     # tool_use/tool_result blocks without ``tools`` are a hard 400: a tools-free request sends that history as text.
     messages = tool_history_for_request(messages, tools, tool_choice)
     system, anthropic_messages = convert_messages_to_anthropic(messages, base_url=base_url, model=model)
@@ -721,7 +722,7 @@ def build_anthropic_kwargs(
     # it). Per-request extra_headers OVERRIDE the client-level anthropic-beta header, so rebuild the
     # full beta list.
     if fast_mode and _supports_fast_mode(model) and (
-            not _is_third_party_anthropic_endpoint(base_url) or _fast_mode_opted_in(base_url)):
+            not _is_third_party_anthropic_endpoint(base_url) or _fast_mode_opted_in(base_url, fast_mode_provider)):
         kwargs.setdefault("extra_body", {})["speed"] = "fast"
         betas = _common_betas_for_base_url(base_url, drop_context_1m_beta=drop_context_1m_beta)
         kwargs["extra_headers"] = _beta_header(betas + (_OAUTH_ONLY_BETAS if is_oauth else []) + [_FAST_MODE_BETA])

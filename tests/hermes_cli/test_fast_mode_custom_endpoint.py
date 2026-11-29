@@ -43,8 +43,9 @@ def test_opted_in_endpoint_gets_priority_and_ultrafast(write_config):
     assert resolve_fast_mode_overrides(
         "gpt-6.1-sol", provider="custom:fast-proxy", base_url=PROXY, tier="ultrafast") == {
         "service_tier": "ultrafast"}
-    assert resolve_fast_mode_overrides("claude-opus-4-8", provider="custom", base_url=PROXY) == {
-        "speed": "fast"}
+    assert resolve_fast_mode_overrides("claude-opus-5-5", provider="custom", base_url=PROXY) is None
+    assert resolve_fast_mode_overrides("claude-opus-5-5", provider="custom", base_url=PROXY,
+                                       api_mode="anthropic_messages") == {"speed": "fast"}
 
 
 @pytest.mark.parametrize("flag", [None, "false", '"true"'])
