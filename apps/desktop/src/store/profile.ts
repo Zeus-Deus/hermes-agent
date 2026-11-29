@@ -22,6 +22,7 @@ import {
 import { withTimeout } from '@/lib/with-timeout'
 import { registryConnectionKind } from '@/store/connection-registry-state'
 import { beginProfilePick } from '@/store/default-profile'
+import { claimForegroundPick, settleForegroundPick } from '@/store/foreground-pick'
 import {
   $freshSessionServed,
   beginPendingDraftPick,
@@ -33,6 +34,7 @@ import {
   $gateway,
   activeGatewayConnectionId,
   activeGatewayProfileKey,
+  bareProfileNameStaysLocal,
   ensureGatewayForAgent,
   ensureGatewayForProfile,
   openGatewayForAgent,
@@ -438,7 +440,7 @@ export const $newChatRoute = atom<AgentProfileRoute | null>(null)
 // ("omar") — a DIFFERENT socket than the one that created the session —
 // and 4001'd "session not found" (#94071). null = the intent dials the legacy
 // profile-only path (a v1 primary with no registry identity, or a named
-// profile pick on the explicit `local` source — see profilePickConnectionId).
+// This-device pick under a local primary — see profilePickConnectionId).
 export const $newChatConnectionId = atom<null | string>(null)
 
 // A saved null default explicitly chooses the legacy profile door even while
@@ -492,31 +494,28 @@ export function isLegacyNewChatProfile(profile: string): boolean {
 }
 
 /**
- * The registry source a PROFILE PICK dials, mirroring runRailSwitch:
- * a live remote registry source keeps its connection id. Named picks on the
- * explicit `local` source (and the window primary) take the legacy
- * profile-only path (null) so the main process can resolve a per-profile
- * remote override before falling back to a local backend (#94166).
+ * The registry source a PROFILE PICK dials, mirroring runRailSwitch: the
+ * source the user is looking at. A named pick on the explicit `local` source
+ * keeps the legacy profile-only path (null) only while a bare name still means
+ * This device — a local window primary, where the main process resolves a
+ * per-profile remote override before falling back to a local backend
+ * (#94166).
  *
- * Default on that same `local` source is different: it is also the window
- * primary's profile key. The legacy door would activate the remote primary on
- * a VPS-primary desktop, and Bots would show the VPS as Current Gateway.
- * Keep Default on `local` so This-device home stays on This device.
+ * With a remote primary a bare name resolves to that remote, so a This-device
+ * pick names `local` explicitly; Electron's explicit `local` route resolves the
+ * same per-profile overrides. Default on `local` is explicit either way: it is
+ * also the window primary's profile key (#97038).
  */
 function profilePickConnectionId(profile?: string): null | string {
   const connectionId = activeGatewayConnectionId()
 
-  if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
+  if (connectionId !== LOCAL_CONNECTION_ID) {
     return connectionId
   }
 
-  if (connectionId === LOCAL_CONNECTION_ID) {
-    const key = normalizeProfileKey(profile ?? $newChatProfile.get())
+  const key = normalizeProfileKey(profile ?? $newChatProfile.get())
 
-    return key === 'default' ? LOCAL_CONNECTION_ID : null
-  }
-
-  return null
+  return key === 'default' || !bareProfileNameStaysLocal() ? LOCAL_CONNECTION_ID : null
 }
 
 /**
@@ -798,7 +797,15 @@ async function resolveConnectionForProfile(profile: string): Promise<HermesConne
 // chat stays put; single-profile users never leave the primary).
 export async function ensureGatewayProfile(
   profile: string | null | undefined,
-  { forceLegacyRoute = false }: { forceLegacyRoute?: boolean } = {}
+  {
+    forceLegacyRoute = false,
+    signal
+  }: {
+    forceLegacyRoute?: boolean
+    /** Revokes this caller's right to activate or publish after async work
+     *  (a superseded rail pick), and releases the switch mutex at once. */
+    signal?: AbortSignal
+  } = {}
 ): Promise<void> {
   if (profile == null || !String(profile).trim()) {
     // "No explicit profile" = use the current gateway. But if an explicit swap
@@ -864,12 +871,13 @@ export async function ensureGatewayProfile(
     await gatewaySwitch.catch(() => undefined)
   }
 
-  if (routeAgrees()) {
+  if (signal?.aborted || routeAgrees()) {
     return
   }
 
   $gatewaySwapTarget.set(target)
-  gatewaySwitch = (async () => {
+
+  const switchWork = (async () => {
     // A Webapp tab routes on its cached served set, which predates a profile
     // created a moment ago: bring it up to date before either lookup below, so
     // the descriptor and the shared-primary route both see the new profile on
@@ -883,7 +891,14 @@ export async function ensureGatewayProfile(
     // syncConnectionToActiveProfile await left a window where $gateway
     // already targeted the new backend while $connection still described the
     // previous one, and remote-aware paths announced the wrong mode (#46651).
-    const [connection] = await Promise.all([resolveConnectionForProfile(target), ensureGatewayForProfile(target)])
+    const [connection] = await Promise.all([
+      resolveConnectionForProfile(target),
+      signal ? ensureGatewayForProfile(target, { signal }) : ensureGatewayForProfile(target)
+    ])
+
+    if (signal?.aborted) {
+      return
+    }
 
     // ONE publication frame. batch() defers Nanostores' notifications to the
     // end of the callback, so the profile pointer and the connection
@@ -920,6 +935,10 @@ export async function ensureGatewayProfile(
       $activeGatewayProfile.set(landed ? target : routeKey)
     })
   })()
+
+  // Same contract as the agent door: cancellation releases the mutex at once;
+  // the dial stays observed and is ownership-guarded at both seams.
+  gatewaySwitch = releaseWhenAborted(switchWork, signal)
 
   // A failed switch must NOT fall back to the primary socket silently: that
   // would route the user's messages to the wrong profile's backend and cause
@@ -1104,9 +1123,15 @@ export async function ensureGatewayAgent(
 
     // Descriptor resolves concurrently with the dial, same as the profile
     // path, so no await sits between the activation and the publication.
-    const activation = signal
-      ? ensureGatewayForAgent(connection, target, { signal })
-      : ensureGatewayForAgent(connection, target)
+    const dialOptions = {
+      ...(signal ? { signal } : {}),
+      ...(rejectIfNotActivated ? { rethrowDialError: true } : {})
+    }
+
+    const activation =
+      Object.keys(dialOptions).length > 0
+        ? ensureGatewayForAgent(connection, target, dialOptions)
+        : ensureGatewayForAgent(connection, target)
 
     const [descriptor, activated] = await Promise.all([resolveConnectionForAgent(connection, target), activation])
 
@@ -1281,6 +1306,10 @@ function createPickActivationGuard(intent: number): {
 // rail square's spinner, a rejection leaves a retryable failure in the chat's
 // switch indicator beside the toast. Retry re-runs only the activation — the
 // fresh draft and pins from the original pick still stand.
+//
+// Each attempt is also a foreground pick: a newer pick (another square, a source
+// switch) aborts it, so a slow dial can neither keep the newer one waiting on
+// the switch mutex nor publish its profile after the newer one landed.
 function runRailSwitch(
   target: string,
   failedTitle: string,
@@ -1291,20 +1320,50 @@ function runRailSwitch(
   forceLegacyRouteOnRetry = false
 ): void {
   const connectionId = profilePickConnectionId(target)
+  // The draft this pick pinned. A superseder that pins its own draft (another
+  // pick, a source switch that re-homes it) moves the intent on; one that does
+  // not — re-selecting the pair that is still live — would otherwise leave the
+  // next New chat owned by the abandoned pick while the window stays put.
+  const draftIntent = currentNewChatIntent()
+
+  const restoreDraftToLiveRoute = (): void => {
+    if (currentNewChatIntent() !== draftIntent) {
+      return
+    }
+
+    const live = normalizeProfileKey($activeGatewayProfile.get())
+    $newChatProfile.set(live)
+    $newChatRoute.set(null)
+    captureNewChatSource(profilePickConnectionId(live))
+  }
 
   const attempt = (isRetry = false): void => {
     onAttempt?.()
+    const pick = claimForegroundPick(restoreDraftToLiveRoute)
     const guard = pickIntent === undefined ? null : createPickActivationGuard(pickIntent)
+    const signal = guard ? AbortSignal.any([pick, guard.signal]) : pick
+    const superseded = () => signal.aborted || (guard !== null && currentNewChatIntent() !== pickIntent)
+
+    if (connectionId) {
+      // The profile door bumps this itself; boot's primary adoption yields to
+      // any pick made while it was resolving (#134889).
+      profileSelectionRevision += 1
+    }
+
     const activation = connectionId
       ? ensureGatewayAgent(connectionId, target, {
-          ...(guard ? { beforeActivate: guard.beforeActivate, signal: guard.signal } : {}),
-          rejectIfNotActivated: true
+          ...(guard ? { beforeActivate: guard.beforeActivate } : {}),
+          rejectIfNotActivated: true,
+          signal
         })
-      : ensureGatewayProfile(target, isRetry && forceLegacyRouteOnRetry ? { forceLegacyRoute: true } : undefined)
+      : ensureGatewayProfile(target, {
+          ...(isRetry && forceLegacyRouteOnRetry ? { forceLegacyRoute: true } : {}),
+          signal
+        })
 
     void trackProfileSwitch(target, activation, () => attempt(true))
       .then(() => {
-        if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
+        if (superseded()) {
           if (pickIntent !== undefined) {
             clearPendingDraftPick(pickIntent)
           }
@@ -1319,7 +1378,7 @@ function runRailSwitch(
           clearPendingDraftPick(pickIntent)
         }
 
-        if (guard && (guard.signal.aborted || currentNewChatIntent() !== pickIntent)) {
+        if (superseded()) {
           return
         }
 
@@ -1331,6 +1390,7 @@ function runRailSwitch(
       })
       .finally(() => {
         guard?.dispose()
+        settleForegroundPick(pick)
       })
   }
 
@@ -1402,6 +1462,21 @@ export function pinNewChatProfile(name: string): string {
   captureNewChatSource(profilePickConnectionId(target))
 
   return target
+}
+
+/**
+ * Activate the draft pinned by pinNewChatProfile on the door it captured: the
+ * exact (source, profile) pair, or the legacy profile-only path when that is
+ * the door the pick takes. `/profile <name>` on This device under a remote
+ * primary otherwise sent the bare name to the remote.
+ */
+export function activatePinnedNewChatProfile(profile: string): Promise<void> {
+  const target = normalizeProfileKey(profile)
+  const connectionId = ($newChatConnectionId.get() ?? '').trim()
+
+  return connectionId
+    ? ensureGatewayAgent(connectionId, target, { rejectIfNotActivated: true })
+    : ensureGatewayProfile(target)
 }
 
 // Start a fresh session in `name` WITHOUT collapsing the "All profiles" browse
@@ -1497,13 +1572,17 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
 
   const guard = createPickActivationGuard(intent)
   // #81094: surface the failed dial instead of failing silently.
+  // A foreground pick like a rail square: the newest one wins, and a
+  // superseded dial stays quiet.
+  const pick = claimForegroundPick()
+  const signal = AbortSignal.any([pick, guard.signal])
   void ensureGatewayAgent(captured.connectionId, captured.profile, {
     beforeActivate: guard.beforeActivate,
     rejectIfNotActivated: true,
-    signal: guard.signal
+    signal
   })
     .then(() => {
-      if (guard.signal.aborted || currentNewChatIntent() !== intent) {
+      if (signal.aborted || currentNewChatIntent() !== intent) {
         clearPendingDraftPick(intent)
 
         return
@@ -1515,7 +1594,7 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
     .catch((error: unknown) => {
       clearPendingDraftPick(intent)
 
-      if (guard.signal.aborted || currentNewChatIntent() !== intent) {
+      if (signal.aborted || currentNewChatIntent() !== intent) {
         return
       }
 
@@ -1528,6 +1607,7 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
     })
     .finally(() => {
       guard.dispose()
+      settleForegroundPick(pick)
     })
 }
 

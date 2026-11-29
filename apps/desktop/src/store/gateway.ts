@@ -88,6 +88,7 @@ import { refreshServedAgent } from '@/store/served-agent-refresh'
 import { setGatewayState } from '@/store/session'
 import { stampSecondaryProfileOwner } from '@/store/session-event-provenance'
 export { useGatewayActivationEpoch } from '@/store/gateway-activation-epoch'
+export { bareProfileNameStaysLocal, namedPickConnectionId } from '@/store/gateway-primary-route'
 
 // ── Multi-profile gateway routing ──────────────────────────────────────────
 // Concurrent sessions across profiles need concurrent sockets: the renderer's
@@ -1558,7 +1559,17 @@ export async function openGatewayForAgent(
 export async function ensureGatewayForAgent(
   connectionId: null | string,
   profile: string,
-  { signal, wake = true }: { signal?: AbortSignal; wake?: boolean } = {}
+  {
+    rethrowDialError = false,
+    signal,
+    wake = true
+  }: {
+    /** An interactive pick needs the dial's own error (a 401 offers "Update
+     *  token" for a per-profile remote override), not a bare `false`. */
+    rethrowDialError?: boolean
+    signal?: AbortSignal
+    wake?: boolean
+  } = {}
 ): Promise<boolean> {
   const scope = registryBackendScopeKey(connectionId, profile)
 
@@ -1567,7 +1578,10 @@ export async function ensureGatewayForAgent(
       return false
     }
 
-    await ensureGatewayForProfile(profile, { registryOwner: connectionId && isPrimaryRegistryRoute(connectionId, profile) ? connectionId : undefined })
+    await ensureGatewayForProfile(profile, {
+      registryOwner: connectionId && isPrimaryRegistryRoute(connectionId, profile) ? connectionId : undefined,
+      signal
+    })
 
     return !signal?.aborted
   }
@@ -1603,14 +1617,17 @@ export async function ensureGatewayForAgent(
   // activation would fail (#89622).
   entry.activationLeaseUntil = Date.now() + ACTIVATION_LEASE_MS
 
+  let dialError: unknown = undefined
+
   if (!isOpen(entry.gateway)) {
     clearTimer(entry)
     entry.reconnectAttempt = 0
 
     try {
       await openSecondary(entry, wake)
-    } catch {
+    } catch (error) {
       scheduleReconnect(entry)
+      dialError = error
     }
   }
 
@@ -1621,6 +1638,10 @@ export async function ensureGatewayForAgent(
   // right to move the foreground route when that work eventually settles.
   if (signal?.aborted) {
     return false
+  }
+
+  if (rethrowDialError && dialError !== undefined) {
+    throw dialError
   }
 
   // A source edit/remove may dispose this entry while its dial is still in
@@ -1649,7 +1670,14 @@ export async function ensureGatewayForAgent(
 // A profile that rides the shared primary socket is shown with its own
 // descriptor; `show: false` keeps the window on the primary's profile instead
 // (redialProfileGateway, for a profile the window does not show).
-export async function ensureGatewayForProfile(profile: string, { registryOwner, show = true }: { registryOwner?: string; show?: boolean } = {}): Promise<void> {
+export async function ensureGatewayForProfile(
+  profile: string,
+  {
+    registryOwner,
+    show = true,
+    signal
+  }: { registryOwner?: string; show?: boolean; signal?: AbortSignal } = {}
+): Promise<void> {
   const key = normKey(profile)
   const activationEpoch = beginGatewayActivation()
 
@@ -1666,6 +1694,13 @@ export async function ensureGatewayForProfile(profile: string, { registryOwner, 
   // $activeGatewayProfile still moves to `key`. A failed route lookup rejects
   // here and fails the switch; it is never retried as a secondary dial.
   const shared = await sharedPrimaryConnection(key)
+
+  // A superseded pick keeps its dial (the socket stays useful) but loses the
+  // right to move the foreground route: a newer pick that took a fast path
+  // starts no activation epoch of its own to outrank this one.
+  if (signal?.aborted) {
+    return
+  }
 
   if (shared) {
     if (show) {
@@ -1717,6 +1752,7 @@ export async function ensureGatewayForProfile(profile: string, { registryOwner, 
   // is set before the dial completes, so a transient first-dial failure must
   // not count as a successful activation (issue #92265).
   if (
+    !signal?.aborted &&
     entry.wantOpen &&
     g.secondaries.get(key) === entry &&
     isOpen(entry.gateway) &&
