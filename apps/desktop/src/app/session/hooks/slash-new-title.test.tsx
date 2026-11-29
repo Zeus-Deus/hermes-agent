@@ -55,6 +55,7 @@ function mount() {
       startFreshSessionDraft: actions.result.current.startFreshSessionDraft,
       requestGateway: vi.fn(async () => ({})),
       copy: {},
+      getRouteToken: () => 'route',
       getRoutedStoredSessionId: () => null,
       getRuntimeIdForStoredSession: () => null
     } as never)

@@ -96,6 +96,7 @@ function mountSlashCommand(startFreshSessionDraft: () => void, routedStoredSessi
       requestGateway: vi.fn(async () => ({})),
       copy: {},
       getRoutedStoredSessionId: () => routedStoredSessionId,
+      getRouteToken: () => 'route',
       getRuntimeIdForStoredSession: () => null
     } as never)
   )
