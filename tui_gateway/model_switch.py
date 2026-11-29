@@ -367,6 +367,7 @@ def _apply_model_switch(
             from_provider=_switch_away_provider(agent, explicit_provider, current_provider),
             to_provider=result.target_provider, surface=_session_source(session), from_model=current_model,
             session_id=getattr(agent, "session_id", None))
+    _clear_quota_resume(session)  # the chat moved to another model: a pending usage-limit resume is dropped
     return {
         "value": result.new_model, "warning": result.warning_message or "",
         "confirm_required": False,

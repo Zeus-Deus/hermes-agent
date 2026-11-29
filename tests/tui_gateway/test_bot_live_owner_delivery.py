@@ -41,6 +41,8 @@ def test_refused_input_reports_a_failed_terminal_outcome():
         "_reopen_routed_session_row": noop,
         # Every dispatch binds the session's own row before the turn writes (#111999).
         "_ensure_session_db_row": noop,
+        # A new turn supersedes any pending quota resume.
+        "_clear_quota_resume": noop,
     })
     outcomes = []
     assert submit(None, "live", session, "refused input", terminal_callback=outcomes.append)
