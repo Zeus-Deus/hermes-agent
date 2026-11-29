@@ -38,6 +38,50 @@ export const frOverrides = {
   sharedMetrics: frSharedMetrics,
   firstRun: frFirstRun,
   intro: introFr,
+  codingWorkspace: {
+    openFailed: "Impossible d'ouvrir le dossier de l'espace de travail",
+    worktree: 'Worktree',
+    folder: 'Dossier',
+    inUse: "En cours d'utilisation",
+    project: 'Projet',
+    workIn: 'Travailler dans',
+    noProject: 'Aucun projet',
+    newWorktree: 'Nouveau worktree',
+    existingWorktree: 'Worktree existant',
+    currentCheckout: 'Checkout actuel',
+    agentWorktree: "Worktree de l'agent",
+    agentWorktreeNote: "L'agent a créé ce worktree pendant le chat.",
+    newChatHere: 'Nouveau chat dans ce worktree',
+    projectFolder: 'Dossier du projet',
+    initializeGit: 'Initialiser le dépôt Git',
+    initializeGitDescription: 'Crée le dépôt avec un premier commit vide. Vos fichiers restent non suivis.',
+    initializeGitFailed: "Impossible d'initialiser le dépôt Git",
+    searchProjects: 'Rechercher des projets',
+    noProjects: 'Aucun projet correspondant',
+    projectsFailed: 'Impossible de charger les projets',
+    browse: 'Parcourir…',
+    base: 'Depuis la branche',
+    dirty: 'Modifications non validées',
+    clean: 'Propre',
+    detached: 'HEAD détachée',
+    dirtyNotCopied: 'Les modifications non validées ne sont pas copiées dans le nouveau worktree.',
+    createOnSend: 'Créé au premier envoi, pas maintenant.',
+    shared: "Ce checkout peut être partagé avec d'autres chats. Les modifications ne sont pas isolées.",
+    preparing: "Préparation de l'espace de travail",
+    workInProject: 'Travailler dans un projet…',
+    useAsProject: 'Utiliser comme projet',
+    newChat: 'Nouveau chat dans un autre espace de travail…',
+    binding: "Ce chat reste dans son espace de travail d'origine.",
+    selectCheckout: 'Choisir le checkout',
+    folderFailed: "Impossible d'utiliser ce dossier comme projet",
+    unavailable:
+      "La sélection de l'espace de travail n'est pas disponible tant que ce chat n'a pas de propriétaire connecté.",
+
+    showControls: 'Afficher les contrôles de code',
+    showControlsDescription:
+      'Affiche Projet et Travailler dans au-dessus de la saisie pour les nouveaux chats de ce profil. Les chats existants et les préférences de la barre latérale restent inchangés.',
+    saveFailed: "Impossible d'enregistrer les contrôles de code"
+  },
   connectors: frConnectorCard,
   connectorsPage: {
     title: 'Connecteurs',
@@ -2928,6 +2972,20 @@ export const frOverrides = {
     }
   },
   messaging: {
+    catalog: {
+      sectionTitle: 'Disponibles à installer',
+      badges: { official: 'Officiel', verified: 'Vérifié' },
+      notInstalled: 'Non installé',
+      intro: (name: string) => `${name} est un plugin du catalogue Hermes. L'installation l'active, puis vous pouvez saisir ses identifiants ici.`,
+      disclosure: 'Divulgation :',
+      install: 'Installer',
+      installing: 'Installation…',
+      installed: (name: string) => `${name} installé`,
+      installedDetail: 'Saisissez ses identifiants pour le connecter.',
+      installFailed: (name: string) => `Impossible d'installer ${name}`,
+      lazyOff: 'Les installations automatiques de plugins sont désactivées (security.allow_lazy_installs) : Hermes ne l\'installe donc pas d\'ici.',
+      runCommand: 'L\'installer depuis un terminal :',
+    },
     search: 'Rechercher dans la messagerie...',
     statusFilter: {
       all: 'Tous',
@@ -3889,25 +3947,19 @@ export const frOverrides = {
       '/steer': 'Injecter un message après le prochain appel d’outil sans interrompre',
       '/goal':
         'Définir un objectif permanent sur lequel Hermes travaille au fil des tours jusqu’à ce qu’il soit atteint',
-      '/heartbeat': 'Définir un prompt récurrent qui revient dans cette session lorsqu’elle est inactive',
       '/refine': 'Passer en revue cette conversation maintenant et enregistrer les leçons en mémoire/skills',
       '/review': 'Lancer un sous-agent indépendant pour relire le travail qui vient d’être discuté (PR, code, docs)',
       '/loop': 'Relancer un prompt à intervalle régulier dans cette session',
       '/plan': 'Écrire un plan d’implémentation markdown dans .hermes/plans/ sans rien exécuter',
       '/moa': 'Exécuter un prompt avec le préréglage Mixture of Agents par défaut, puis restaurer votre modèle',
-      '/subgoal': 'Ajouter ou gérer des critères supplémentaires sur l’objectif actif',
       '/status': 'Afficher l’état de la session actuelle',
-      '/egress': 'Afficher l’état du proxy de sortie Docker',
       '/context':
         'Afficher la vue détaillée de la fenêtre de contexte avec jauge d’utilisation, répartition par catégorie, statistiques de compression et débit',
       '/whoami': 'Afficher votre accès aux commandes slash (admin / utilisateur)',
       '/profile': 'Changer de profil Hermes actif',
-      '/codex-runtime': 'Activer/désactiver le runtime codex app-server pour les modèles OpenAI/Codex',
       '/personality': 'Définir une personnalité prédéfinie',
-      '/battery': 'Afficher/masquer un indicateur de batterie coloré dans la barre d’état',
       '/timestamps': 'Afficher/masquer les horodatages [HH:MM] sur les messages et /history',
       '/diff': 'Afficher les modifications git dans le répertoire de travail',
-      '/focus': 'Activer/désactiver la vue focus — n’afficher que votre prompt et la réponse finale',
       '/yolo': 'Activer/désactiver YOLO — approuver automatiquement les commandes dangereuses',
       '/approvals': 'Afficher ou définir le mode d’approbation persistant des commandes dangereuses',
       '/reasoning': 'Effort ou affichage du raisonnement [<level> [--global]|show|hide|full|clamp]',
@@ -3927,8 +3979,6 @@ export const frOverrides = {
       '/palette': 'Ouvrir la palette de commandes floue (aussi Ctrl+P)',
       '/usage':
         'Afficher l’utilisation des jetons et les limites de débit ; `reset` utilise une réinitialisation de limite Codex en réserve',
-      '/subscription': 'Voir votre forfait Nous et le modifier dans le navigateur',
-      '/topup': 'Afficher votre solde Nous et gérer la facturation sur le portail',
       '/platform': 'Suspendre, reprendre ou lister une plateforme de gateway en échec',
       '/version': 'Afficher la version de Hermes Agent',
       '/debug': 'Rapport de débogage (versions, clés de configuration, compteurs d’erreurs ; aucun texte de journal) : affiche d\'abord l\'avis de confidentialité ; /debug upload partage les liens',
@@ -4628,6 +4678,12 @@ export const frOverrides = {
       closeCommandCenter: 'Fermer le centre de commandes',
       openCommandCenter: 'Ouvrir le centre de commandes',
       showTerminal: 'Afficher le terminal',
+      promptCacheLive: 'Cache actif',
+      promptCacheCold: 'Cache froid',
+      promptCacheLiveTitle: until =>
+        `Le cache du prompt reste actif jusqu'à ${until} — votre prochain message le réutilise, coûte moins et démarre plus vite`,
+      promptCacheColdTitle: 'Le cache du prompt est froid — votre prochain message retraite tout le prompt au prix plein',
+      togglePromptCache: 'Cache du prompt',
       hideTerminal: 'Masquer le terminal',
       gateway: 'Gateway',
       gatewayReady: 'prêt',
@@ -5095,7 +5151,7 @@ export const frOverrides = {
         },
         usage_window: {
           title: 'Usage inclus épuisé',
-          body: 'L’usage inclus de votre forfait est épuisé jusqu’à la réinitialisation. Ajoutez des crédits dans /topup pour continuer.'
+          body: 'L’usage inclus de votre forfait est épuisé jusqu’à la réinitialisation. Ajoutez des crédits dans /billing topup pour continuer.'
         }
       },
       errorAuthKinds: {

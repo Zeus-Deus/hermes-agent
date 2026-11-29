@@ -561,6 +561,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # A platform send can't be retracted; a local viewer withdraws the keyed notice.
         agent.notice_clear_callback = self._local_notice_clear_callback_sync if local_viewer_turn(self) else None
         agent.event_callback = ctx._event_callback_sync
+        from gateway.session_usage import idle_usage_publisher  # kept past the turn: keep-alives fire between turns
+        agent.prompt_cache_callback = idle_usage_publisher(self._approval_owner, agent) if local_viewer_turn(self) else None
         agent.reasoning_config, agent.service_tier = reasoning_config, turn_route.get("service_tier")
         _load_daybreak = getattr(runner, "_load_daybreak", None)  # absent on minimal test runners
         agent.daybreak = callable(_load_daybreak) and _load_daybreak(ctx.source) is True
@@ -974,7 +976,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         return agent_history, observed_group_context, _collect_history_media_paths(agent_history)
 
     def _prepend_pending_note(self, attr: str) -> None:
-        """Consume a one-shot per-session note (model switch, /reload-skills) into the NEXT user
+        """Consume a one-shot per-session note (model switch, /reload skills) into the NEXT user
         message. Nothing hits the transcript out-of-band, so alternation stays intact."""
         ctx = self._ctx
         notes = getattr(self._runner, attr, None)
@@ -1324,15 +1326,20 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         with ExitStack() as scope:
             try:
                 scope.enter_context(policy_scope(policy, authority=active_authority(self._runner)))
+                scope.enter_context(api_policy_scope())
+                bind_turn_workspace(policy, self._ctx.session_id)
+                from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
+                cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
+                # Local unbind above may legitimately retire a historical owned mount. Check the
+                # terminal that will actually execute only after that normal boundary cleanup (and
+                # after a restored cd, so a coding checkout re-anchors one that left it).
+                from gateway.session_coding_workspace import begin_turn
+                begin_turn(policy, task_id=self._ctx.session_id, session_key=self._ctx.session_key)
             except AuthorityRefusal as exc:
                 result = refused_turn_result(policy, exc)
                 if result is None:
                     raise
             else:
-                scope.enter_context(api_policy_scope())
-                bind_turn_workspace(policy, self._ctx.session_id)
-                from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
-                cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
                 try:
                     result = self._run_sync_scoped()
                 finally:

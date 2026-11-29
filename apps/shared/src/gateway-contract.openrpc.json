@@ -452,7 +452,7 @@
       "result": {
         "name": "result",
         "schema": {
-          "$ref": "#/components/schemas/CompletionItemsResult"
+          "$ref": "#/components/schemas/CompletePathResult"
         }
       }
     },
@@ -2113,6 +2113,24 @@
       }
     },
     {
+      "name": "model.speed_options",
+      "summary": "Read advertised speed tiers for one saved provider and model on the owning profile.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ModelSpeedOptionsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ModelSpeedOptionsResult"
+        }
+      }
+    },
+    {
       "name": "onboarding.set_run",
       "summary": "Write onboarding.run in the root profile's config.yaml; answers the new state.",
       "params": [
@@ -3031,6 +3049,96 @@
       }
     },
     {
+      "name": "projects.workspace.initialize",
+      "summary": "``git init`` + an empty root commit for a plain folder (user files stay untracked); answers the fresh inspection.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/WorkspacePathParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceInspection"
+        }
+      }
+    },
+    {
+      "name": "projects.workspace.inspect",
+      "summary": "Read-only Git inspection of a folder for the checkout picker (worktrees, branches, dirty state).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/WorkspacePathParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/WorkspaceInspection"
+        }
+      }
+    },
+    {
+      "name": "projects.workspace.prepare",
+      "summary": "Resolve (and for ``worktree`` create) the checkout a new coding session binds to; the receipt is sent back verbatim as ``session.create`` ``coding_workspace``.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProjectsWorkspacePrepareParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CodingWorkspaceBinding"
+        }
+      }
+    },
+    {
+      "name": "projects.workspace.recent",
+      "summary": "Projects the checkout picker can open, most recently used first: unarchived, folder still on disk, one per primary path. Read-only; missing folders stay stored.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectsList"
+        }
+      }
+    },
+    {
+      "name": "projects.workspace.register",
+      "summary": "The project owning a folder's repository root, created on first use.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/WorkspacePathParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ProjectResult"
+        }
+      }
+    },
+    {
       "name": "prompt.background",
       "summary": "Run a task on a fresh agent in the background; the answer arrives as background.complete.",
       "params": [
@@ -3787,6 +3895,42 @@
       }
     },
     {
+      "name": "session.workspace.references",
+      "summary": "Remap composer file references into the session's coding workspace before submit (4016 on escape).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionWorkspaceReferencesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWorkspaceReferencesResult"
+        }
+      }
+    },
+    {
+      "name": "session.workspace.verify",
+      "summary": "Probe that a live coding-workspace session's gateway and terminal still sit in the prepared checkout (4016 when it drifted or the session has no binding).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/SessionWorkspaceVerifyParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWorkspaceVerifyResult"
+        }
+      }
+    },
+    {
       "name": "setup.runtime_check",
       "summary": "Strict provider check through the same runtime resolution the agent uses on session creation.",
       "params": [
@@ -4058,7 +4202,7 @@
     },
     {
       "name": "skills.reload",
-      "summary": "Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints.",
+      "summary": "Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints.",
       "params": [
         {
           "name": "params",
@@ -5340,6 +5484,43 @@
           "uptime"
         ],
         "title": "AgentProcessRow",
+        "type": "object"
+      },
+      "AgentWorktree": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/session_agent_worktree.py::_linked_worktree_for`` \u2014 the linked worktree the\nagent's terminal settled in when it is not the session's own workspace (display-only).",
+        "properties": {
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "repoRoot": {
+            "title": "Reporoot",
+            "type": "string"
+          },
+          "projectName": {
+            "title": "Projectname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cwd",
+          "repoRoot",
+          "projectName"
+        ],
+        "title": "AgentWorktree",
         "type": "object"
       },
       "AgentsListParams": {
@@ -8527,6 +8708,9 @@
                 "type": "string"
               },
               {
+                "type": "boolean"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -8979,6 +9163,17 @@
             ],
             "default": null,
             "title": "Cwd"
+          },
+          "coding_workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodingWorkspaceBinding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "row_cwd": {
             "anyOf": [
@@ -11692,6 +11887,17 @@
             "default": null,
             "title": "Cwd"
           },
+          "coding_workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodingWorkspaceBinding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "edit_approval_policy": {
             "anyOf": [
               {
@@ -12184,6 +12390,104 @@
           "voice_stopped"
         ],
         "title": "CanonicalVoiceStopped",
+        "type": "object"
+      },
+      "CanonicalWorkspaceReferencesParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 256,
+            "title": "Paths",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "maxLength": 1000000,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "reference_cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Cwd"
+          }
+        },
+        "required": [
+          "session_id",
+          "paths"
+        ],
+        "title": "CanonicalWorkspaceReferencesParams",
+        "type": "object"
+      },
+      "CanonicalWorkspaceVerifyParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "CanonicalWorkspaceVerifyParams",
         "type": "object"
       },
       "CapabilityEntry": {
@@ -12786,6 +13090,119 @@
         "title": "ClipboardPasteParams",
         "type": "object"
       },
+      "CodingWorkspaceBinding": {
+        "additionalProperties": false,
+        "description": "``tui_gateway/coding_workspaces.py::prepare_workspace`` receipt. The desktop sends it back\nverbatim as ``session.create`` ``coding_workspace``; the session echoes it in ``info`` with the\nserver-owned ``artifactsPath``. The wire keys are camelCase, exactly as they travel.",
+        "properties": {
+          "requestId": {
+            "title": "Requestid",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Projectid"
+          },
+          "sourcePath": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sourcepath"
+          },
+          "projectName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Projectname"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodingWorkspaceMode"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "repoRoot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reporoot"
+          },
+          "artifactsPath": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Artifactspath"
+          }
+        },
+        "required": [
+          "requestId",
+          "cwd"
+        ],
+        "title": "CodingWorkspaceBinding",
+        "type": "object"
+      },
+      "CodingWorkspaceMode": {
+        "enum": [
+          "worktree",
+          "existing",
+          "current",
+          "folder"
+        ],
+        "title": "CodingWorkspaceMode",
+        "type": "string"
+      },
       "CommandCatalogMeta": {
         "additionalProperties": false,
         "properties": {
@@ -12826,6 +13243,18 @@
             ],
             "default": null,
             "title": "Desktop Subcommands"
+          },
+          "slash_exec": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Slash Exec"
           }
         },
         "title": "CommandCatalogMeta",
@@ -13218,6 +13647,13 @@
             },
             "title": "Plugin Commands",
             "type": "object"
+          },
+          "retired": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Retired",
+            "type": "object"
           }
         },
         "title": "CommandsCatalogResult",
@@ -13263,6 +13699,18 @@
             "default": null,
             "title": "Cwd"
           },
+          "cwd_explicit": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd Explicit"
+          },
           "session_id": {
             "anyOf": [
               {
@@ -13277,6 +13725,33 @@
           }
         },
         "title": "CompletePathParams",
+        "type": "object"
+      },
+      "CompletePathResult": {
+        "additionalProperties": false,
+        "description": "An empty ``word`` answers no items but the directory completions would resolve against.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CompletionItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "sourceCwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sourcecwd"
+          }
+        },
+        "title": "CompletePathResult",
         "type": "object"
       },
       "CompleteSlashParams": {
@@ -13385,20 +13860,6 @@
           "text"
         ],
         "title": "CompletionItem",
-        "type": "object"
-      },
-      "CompletionItemsResult": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/CompletionItem"
-            },
-            "title": "Items",
-            "type": "array"
-          }
-        },
-        "title": "CompletionItemsResult",
         "type": "object"
       },
       "CompressionSummary": {
@@ -13518,12 +13979,15 @@
       },
       "ConfigGetResult": {
         "additionalProperties": false,
-        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.",
+        "description": "Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,\n``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,\n``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.\n``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``).",
         "properties": {
           "value": {
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "boolean"
               },
               {
                 "type": "null"
@@ -26025,6 +26489,85 @@
         "title": "ModelSaveKeyResult",
         "type": "object"
       },
+      "ModelSpeedOptionsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "provider": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          }
+        },
+        "required": [
+          "provider",
+          "model"
+        ],
+        "title": "ModelSpeedOptionsParams",
+        "type": "object"
+      },
+      "ModelSpeedOptionsResult": {
+        "additionalProperties": false,
+        "description": "Advertised tiers for a configured Responses route; empty for non-catalog routes.",
+        "properties": {
+          "fast": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Fast"
+          },
+          "ultrafast": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ultrafast"
+          }
+        },
+        "title": "ModelSpeedOptionsResult",
+        "type": "object"
+      },
       "NoticePayload": {
         "additionalProperties": false,
         "description": "``tui_gateway/model_switch.py`` capability-refresh notice.",
@@ -26042,10 +26585,27 @@
       },
       "NotificationClearPayload": {
         "additionalProperties": false,
+        "description": "``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the\nNous route, or its free model suppresses the line). ``account``: the account recovered, for every session\nof this backend/profile. A client showing one notice per key for many sessions withdraws only those claims\nand dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright.",
         "properties": {
           "key": {
             "title": "Key",
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "enum": [
+                  "session",
+                  "account"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Scope"
           }
         },
         "required": [
@@ -28920,6 +29480,63 @@
         "title": "PluginActivation",
         "type": "object"
       },
+      "PluginCardDirectivePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "attrs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Attrs",
+            "type": "object"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PluginCardDirectivePayload",
+        "type": "object"
+      },
+      "PluginCardPayload": {
+        "additionalProperties": false,
+        "description": "``gateway.session_completion_notes`` after a plugin card's note row committed.",
+        "properties": {
+          "plugin_id": {
+            "title": "Plugin Id",
+            "type": "string"
+          },
+          "card_id": {
+            "title": "Card Id",
+            "type": "string"
+          },
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "directive": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PluginCardDirectivePayload"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "plugin_id",
+          "card_id",
+          "text"
+        ],
+        "title": "PluginCardPayload",
+        "type": "object"
+      },
       "PluginCatalogLookupEntry": {
         "additionalProperties": false,
         "description": "The fields an install needs: the same ones the embedded catalog picker posts on a pick.",
@@ -29321,6 +29938,21 @@
           "description": {
             "title": "Description",
             "type": "string"
+          },
+          "default_platforms": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Default Platforms"
           }
         },
         "required": [
@@ -33594,6 +34226,23 @@
         "title": "ProjectsForCwdResult",
         "type": "object"
       },
+      "ProjectsList": {
+        "additionalProperties": false,
+        "properties": {
+          "projects": {
+            "items": {
+              "$ref": "#/components/schemas/ProjectInfo"
+            },
+            "title": "Projects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
+        ],
+        "title": "ProjectsList",
+        "type": "object"
+      },
       "ProjectsPayload": {
         "additionalProperties": false,
         "description": "``methods_projects._projects_payload``: every project (archived included) + the active id.",
@@ -33962,6 +34611,85 @@
           "id"
         ],
         "title": "ProjectsUpdateParams",
+        "type": "object"
+      },
+      "ProjectsWorkspacePrepareParams": {
+        "additionalProperties": false,
+        "description": "The desktop's checkout intent plus its draft ``requestId`` (the durable identity of the prepared\ncheckout; required for ``worktree``).",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/CodingWorkspaceMode"
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Projectid"
+          },
+          "existingPath": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Existingpath"
+          },
+          "base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Base"
+          },
+          "requestId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Requestid"
+          }
+        },
+        "required": [
+          "path",
+          "mode"
+        ],
+        "title": "ProjectsWorkspacePrepareParams",
         "type": "object"
       },
       "PromptCacheWindow": {
@@ -38913,6 +39641,17 @@
             "title": "Follow Profile Config",
             "type": "boolean"
           },
+          "coding_workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodingWorkspaceBinding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "idempotency_key": {
             "anyOf": [
               {
@@ -39081,6 +39820,28 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ProjectRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coding_workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodingWorkspaceBinding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "agent_worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentWorktree"
               },
               {
                 "type": "null"
@@ -40101,6 +40862,28 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ProjectRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "coding_workspace": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CodingWorkspaceBinding"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "agent_worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AgentWorktree"
               },
               {
                 "type": "null"
@@ -41159,6 +41942,18 @@
               }
             ],
             "default": null
+          },
+          "prompt_cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Warm Until"
           }
         },
         "required": [
@@ -41722,6 +42517,18 @@
               }
             ],
             "default": null
+          },
+          "prompt_cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Prompt Cache Warm Until"
           }
         },
         "title": "SessionUsagePayload",
@@ -41961,6 +42768,18 @@
             ],
             "default": null
           },
+          "cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Warm Until"
+          },
           "credits_lines": {
             "anyOf": [
               {
@@ -42071,6 +42890,160 @@
           "cwd"
         ],
         "title": "SessionWorkspaceMoveResult",
+        "type": "object"
+      },
+      "SessionWorkspaceReferencesParams": {
+        "additionalProperties": false,
+        "description": "``paths`` / ``@file:`` references in ``text`` are remapped from the source checkout into the session's\nprepared checkout; relative ones resolve against ``reference_cwd``.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          },
+          "reference_cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reference Cwd"
+          }
+        },
+        "required": [
+          "session_id",
+          "paths"
+        ],
+        "title": "SessionWorkspaceReferencesParams",
+        "type": "object"
+      },
+      "SessionWorkspaceReferencesResult": {
+        "additionalProperties": false,
+        "description": "``paths[i]`` is the remapped path, or null when the reference stays as written.",
+        "properties": {
+          "paths": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "title": "SessionWorkspaceReferencesResult",
+        "type": "object"
+      },
+      "SessionWorkspaceVerifyParams": {
+        "additionalProperties": false,
+        "description": "``cwd`` is the prepared checkout the client expects the session to be bound to.",
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "cwd": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cwd"
+          }
+        },
+        "required": [
+          "session_id"
+        ],
+        "title": "SessionWorkspaceVerifyParams",
+        "type": "object"
+      },
+      "SessionWorkspaceVerifyResult": {
+        "additionalProperties": false,
+        "properties": {
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "gatewayCwd": {
+            "title": "Gatewaycwd",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cwd",
+          "gatewayCwd"
+        ],
+        "title": "SessionWorkspaceVerifyResult",
         "type": "object"
       },
       "SetupBeat": {
@@ -48161,6 +49134,18 @@
               }
             ],
             "default": null
+          },
+          "cache_warm_until": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Cache Warm Until"
           }
         },
         "title": "Usage",
@@ -50684,6 +51669,142 @@
         "title": "WorkerScopeParams",
         "type": "object"
       },
+      "WorkspaceInspection": {
+        "additionalProperties": false,
+        "description": "``coding_workspaces.inspect_workspace`` \u2014 ``repoRoot`` null means a plain (non-Git) folder.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "repoRoot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reporoot"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "dirty": {
+            "default": false,
+            "title": "Dirty",
+            "type": "boolean"
+          },
+          "worktrees": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceTree"
+            },
+            "title": "Worktrees",
+            "type": "array"
+          },
+          "branches": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Branches",
+            "type": "array"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "WorkspaceInspection",
+        "type": "object"
+      },
+      "WorkspacePathParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "WorkspacePathParams",
+        "type": "object"
+      },
+      "WorkspaceTree": {
+        "additionalProperties": false,
+        "description": "One ``git worktree list`` checkout of the inspected repository.",
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Branch"
+          },
+          "isMain": {
+            "default": false,
+            "title": "Ismain",
+            "type": "boolean"
+          },
+          "detached": {
+            "default": false,
+            "title": "Detached",
+            "type": "boolean"
+          },
+          "locked": {
+            "default": false,
+            "title": "Locked",
+            "type": "boolean"
+          },
+          "dirty": {
+            "default": false,
+            "title": "Dirty",
+            "type": "boolean"
+          },
+          "activeSessionCount": {
+            "default": 0,
+            "title": "Activesessioncount",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "WorkspaceTree",
+        "type": "object"
+      },
       "_SessionScoped": {
         "additionalProperties": false,
         "description": "Handlers that look a live session up with ``_sessions.get(params.get(\"session_id\"))``: an\nabsent / unknown id falls back to the launch profile's config, so it is never required.",
@@ -51637,6 +52758,42 @@
       }
     },
     {
+      "name": "session.workspace.references",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalWorkspaceReferencesParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWorkspaceReferencesResult"
+        }
+      }
+    },
+    {
+      "name": "session.workspace.verify",
+      "summary": "",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalWorkspaceVerifyParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionWorkspaceVerifyResult"
+        }
+      }
+    },
+    {
       "name": "shell.exec",
       "summary": "Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``).",
       "params": [
@@ -52472,6 +53629,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "plugin.card",
+      "summary": "A plugin posted a card into the session (a note, no model turn).",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/PluginCardPayload"
           }
         }
       ]

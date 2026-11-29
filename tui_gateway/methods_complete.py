@@ -232,7 +232,8 @@ def _dir_listing_items(root: str, word: str, path_part: str, prefix_tag: str, is
 def _(rid, params: dict) -> dict:
     word = params.get("word", "")
     if not word:
-        return _ok(rid, {"items": []})
+        # Read-only base inspection for a fresh composer, without walking files.
+        return _ok(rid, {"items": [], "sourceCwd": _completion_cwd(params)})
     session = _sessions.get(params.get("session_id", ""))
     local = _effective_terminal_backend() == "local"
     # A non-local backend's cwd lives inside the target; the host cannot validate it, so take the composer's
@@ -332,6 +333,23 @@ def _(rid, params: dict) -> dict:
         _model_picker_context(_session_agent(params)), explicit_only=bool(params.get("explicit_only")),
         include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh")),
         relay_daybreak=True))
+
+
+@method("model.speed_options")
+@_profile_scoped
+@_catch(5037)
+def _(rid, params: dict) -> dict:
+    """Advertised speed tiers for one saved Responses provider and model (the shared gateway's
+    ``model.speed_options``); a session's live agent lends its key only on that same saved route."""
+    provider, model = params.get("provider"), params.get("model")
+    if (not isinstance(provider, str) or not provider.strip() or len(provider) > 255
+            or not isinstance(model, str) or not model.strip() or len(model) > 512):
+        return _err(rid, 4001, "provider and model are required")
+    from gateway.session_config import speed_tier_flags
+    agent = _session_agent(params)
+    return _ok(rid, speed_tier_flags(
+        provider, model, runtime=agent, live_model=getattr(agent, "model", None),
+        headers=(getattr(agent, "_client_kwargs", None) or {}).get("default_headers")))
 
 
 @method("model.save_key")

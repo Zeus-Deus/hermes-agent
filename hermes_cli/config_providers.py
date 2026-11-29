@@ -261,7 +261,7 @@ def _normalize_custom_provider_entry(
     if isinstance(capabilities, dict):
         _put("capabilities", {
             key: value for key, value in capabilities.items()
-            if isinstance(key, str) and isinstance(value, bool)})
+            if isinstance(key, str) and (isinstance(value, bool) or (key == "fast_mode" and value == "catalog"))})
 
     for field, ok in (
         ("context_length", lambda v: isinstance(v, int) and v > 0),
@@ -298,7 +298,7 @@ def _custom_provider_entry_to_provider_config(
     for field in (
         "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "context_length",
         "rate_limit_delay", "discover_models", "extra_body", "extra_headers",
-        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
+        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider", "capabilities"):
         if field in normalized:
             provider_entry[field] = normalized[field]
     if "model" in normalized:
@@ -531,6 +531,105 @@ def get_custom_provider_session_affinity_header(
         if isinstance(header, str) and header.strip():
             return header.strip()
     return ""
+
+
+def custom_fast_mode_entry(provider: Any, base_url: Any, config: Optional[dict[str, Any]] = None) -> Optional[dict]:
+    """Select the endpoint's speed declaration without reading or minting credentials.
+
+    All aliases at the URL must agree. Catalog probes also need the particular entry the
+    runtime routes through, since named tenants can share a URL but send different headers.
+    """
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider_custom import custom_provider_config_path_for_url, named_custom_provider_config_path
+
+    if config is None:
+        config = load_config_readonly()
+    if not (config.get("providers") or config.get("custom_providers")):
+        return None
+    entries = _fast_mode_entries(config)
+    name = str(provider or "").strip().lower()
+    target = normalize_route_base_url(base_url)
+    path = None
+    if not target and name not in ("", "custom"):
+        path = named_custom_provider_config_path(name, config)
+        target = normalize_route_base_url(entries.get(path, {}).get("base_url"))
+    matches = [e for e in entries.values() if target and normalize_route_base_url(e["base_url"]) == target]
+    modes = {(e.get("capabilities") or {}).get("fast_mode") for e in matches}
+    if modes == {True}:
+        # Legacy static policy is agreed by the URL, but its wire format is
+        # that of the selected route, not whichever alias was listed first.
+        if path is None:
+            path = (named_custom_provider_config_path(name, config) if name not in ("", "custom")
+                    else custom_provider_config_path_for_url(base_url, config))
+        if path is not None:
+            entry = entries.get(path)
+            return entry if entry in matches else None
+        if name.startswith("custom:"):
+            return None  # An explicit but unresolved route cannot borrow this URL's declaration.
+        if len({str(e.get("api_mode") or "").lower() for e in matches}) == 1:
+            return matches[0]
+        return None
+    if modes != {"catalog"} or not name:
+        return None
+    if path is None:
+        path = (custom_provider_config_path_for_url(base_url, config) if name == "custom"
+                else named_custom_provider_config_path(name, config))
+    entry = entries.get(path)
+    if entry and entry.get("api_mode") == "codex_responses" and (
+            not base_url or str(base_url).rstrip("/") == entry["base_url"].rstrip("/")):
+        return entry
+    return None
+
+
+def _fast_mode_entries(config: dict) -> dict:
+    """Keep even aliases hidden by picker deduplication, indexed by the runtime's config path."""
+    from hermes_cli.runtime_provider_custom import _entry_url
+
+    entries = {}
+    legacy = config.get("custom_providers")
+    for index, raw in enumerate(legacy if isinstance(legacy, list) else []):
+        if entry := _normalize_custom_provider_entry(raw):
+            entries["custom_providers", index] = _with_fast_mode(raw, entry)
+    providers = config.get("providers")
+    for key, raw in (providers.items() if isinstance(providers, dict) else []):
+        if isinstance(raw, dict) and is_provider_enabled(raw):
+            # Named resolution chooses api before url or base_url. A compatibility field
+            # must never bind this entry's credential to a different destination.
+            if entry := _normalize_custom_provider_entry({**raw, "base_url": _entry_url(raw)}, provider_key=key):
+                entries["providers", key] = _with_fast_mode(raw, entry)
+    return entries
+
+
+def _with_fast_mode(raw: dict, entry: dict) -> dict:
+    """Resolve ``capabilities.fast_mode`` from the raw entry, since normalization drops bad values.
+
+    An explicit value wins and a malformed one opts out. When the flag is omitted, a configured
+    Responses endpoint reads its catalog unless ``discover_models`` turns catalog probing off.
+    """
+    from hermes_cli.model_switch_providers import _discover_flag
+
+    capabilities = raw.get("capabilities", {})
+    if isinstance(capabilities, dict) and "fast_mode" not in capabilities:
+        implicit = entry.get("api_mode") == "codex_responses" and bool(_discover_flag(raw))
+        mode = "catalog" if implicit else None
+        entry["fast_mode_implicit"] = implicit
+    else:
+        value = capabilities.get("fast_mode") if isinstance(capabilities, dict) else None
+        mode = value if isinstance(value, bool) or value == "catalog" else False
+    caps = {key: value for key, value in (entry.get("capabilities") or {}).items() if key != "fast_mode"}
+    entry["capabilities"] = {**caps, "fast_mode": mode} if mode is not None else caps
+    return entry
+
+
+def custom_provider_fast_mode_opt_in(
+    provider: Any, base_url: Any, config: Optional[dict[str, Any]] = None, *, api_mode: Optional[str] = None,
+) -> bool:
+    """Whether an endpoint explicitly enables static, model-gated fast mode."""
+    entry = custom_fast_mode_entry(provider, base_url, config)
+    if not entry or entry["capabilities"]["fast_mode"] is not True:
+        return False
+    declared = str(entry.get("api_mode") or "").lower()
+    return not (api_mode and declared and declared != api_mode)
 
 
 def get_custom_provider_context_length(

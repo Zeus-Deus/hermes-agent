@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -247,6 +247,8 @@ def create_local_session(authority, actor, params, *, trusted_policy=None, trust
     if isinstance(staged, dict):
         commit_local_session(authority_persistence(authority), epoch=authority.epoch, receipt=staged)
         staged = restore_local_session(authority, staged['session_id'])
+    from gateway.session_coding_workspace import finish_binding
+    finish_binding(authority, staged.session_id)
     return staged
 
 
@@ -304,7 +306,7 @@ def staged_creation_follows(authority, actor, request_id):
 
 
 def stage_local_session(authority, actor, params, *, trusted_policy=None, trusted_secrets=None, skills_prompt=None,
-                        client_local=False, desktop_local=False):
+                        client_local=False, desktop_local=False, prepared_workspace=None):
     """Everything before the creation commit: the existing session's ref on an exact retry, else the
     receipt ``commit_local_session`` writes (the async RPC commits it off the owner loop).
     ``client_local``: the gateway's own proof that the client is on this host (its connection redeemed a
@@ -352,7 +354,9 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         if marks:
             import json
             policy = replace(policy, config_json=json.dumps({**json.loads(policy.config_json), **marks}))
-    request_id = params.get('request_id', uuid.uuid4().hex)
+    from gateway.session_coding_workspace import request_id as workspace_request_id
+    request_id = (workspace_request_id(params) if 'request_id' in params or params.get('coding_workspace')
+                  else uuid.uuid4().hex)
     if not isinstance(request_id, str) or not request_id or len(request_id) > 256:
         raise AuthorityRefusal('invalid_params', field='request_id',
                                detail='must be a non-empty string of at most 256 characters')
@@ -391,6 +395,9 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         raise AuthorityRefusal('invalid_params', field='skills',
                                detail='the caller must render -s skills before minting the session')
     policy = replace(policy, skills_prompt=skills_prompt)
+    from gateway.session_coding_workspace import bind_policy, prepare_binding
+    if params.get('coding_workspace') is not None:
+        policy = bind_policy(policy, prepared_workspace or prepare_binding(authority, actor, params))
     if warning := project_plugins_warning(policy):
         logger.warning('session %s: %s', sid, warning)
     client_request = {k: params[k] for k in ('client_env',) if k in params}
@@ -437,6 +444,54 @@ def _lazy_model(authority, policy):
     from hermes_cli.anon_auth import GUEST_MODEL, free_tier_route
     with owner_scope(authority):
         return GUEST_MODEL if free_tier_route() else model
+
+
+def _resolved_provider_identity(provider, requested_provider, base_url, model, *, config=None):
+    name = str(provider or '').strip()
+    if not name or name.lower() == 'auto':
+        return ''
+    if name.lower() != 'custom':
+        return name
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    return session_provider_identity(name, requested_provider, base_url, model, config=config)
+
+
+def _session_provider(authority, agent, policy):
+    from gateway.session_authorities import owner_scope
+    scope = owner_scope(authority) if authority is not None and hasattr(authority, 'profile_id') else nullcontext()
+    if agent is not None:
+        from agent.voice_turn_route import session_runtime_view
+        view = session_runtime_view(agent)
+        config = policy.config(authority, secrets=False) if policy is not None and authority is not None else None
+        with scope:
+            return _resolved_provider_identity(
+                getattr(view, 'provider', None), getattr(view, 'requested_provider', None),
+                getattr(view, 'base_url', None), getattr(view, 'model', None), config=config,
+            )
+    if policy is None:
+        return ''
+    effective, next_model = policy.effective(authority, secrets=False)
+    route = effective.get('model') or {}
+    with scope:
+        return _resolved_provider_identity(
+            route.get('provider'), None, route.get('base_url'), next_model, config=effective,
+        )
+
+
+def publish_local_session_info(authority, ref, payload=None, *, live=None):
+    # Stamp idle session.info at publish time rather than inside local_session_info so
+    # CanonicalSnapshotInfo (extra='forbid') stays valid on session.create/resume.
+    target = authority.sessions[ref.session_id] if live is None else live
+    info = dict(local_session_info(authority, ref) if payload is None else payload)
+    stream = target.event_stream
+    lock = getattr(stream, 'lock', None)
+    with lock if lock is not None else nullcontext():
+        handle_fn = getattr(authority, '_handle', None)
+        if callable(handle_fn):
+            handle = handle_fn(ref)
+            info.setdefault('execution_generation', handle.execution_generation)
+            info.setdefault('revision', handle.revision)
+        return stream.publish(ref.session_id, info, event_type='session.info')
 
 
 def _resolve_session_effort_fields(
@@ -530,6 +585,7 @@ def local_session_info(authority, ref):
     info = {'source': source,
             'model': (getattr(agent, 'model', policy.current_model(authority) if policy else None) if agent is not None
                       else _lazy_model(authority, policy)),
+            'provider': _session_provider(authority, agent, policy),
             'lazy': agent is None,
             'profile_id': authority.profile_id, 'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
             # Main's TUI labels a named profile's composer (``alpha ❯``) from this field.
@@ -543,11 +599,17 @@ def local_session_info(authority, ref):
     info.update(_resolve_session_effort_fields(
         authority, live, agent, policy, model=info['model'], reasoning_override=override,
     ))
+    from gateway.session_state import SERVICE_TIER_UNSET
+    pin = state.conversation.service_tier_override if state is not None else SERVICE_TIER_UNSET
+    if pin is not SERVICE_TIER_UNSET:  # a session /fast is the next turn's tier, over the agent's or policy's
+        info.update(service_tier=pin or '', fast=service_tier_fast(authority, ref, pin or ''))
     if policy:
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.
         import json
         info['launch_request'] = json.loads(policy.request_json)
+        from gateway.session_coding_workspace import workspace_binding
+        info['coding_workspace'] = workspace_binding(policy)
         from gateway.session_client import policy_client
         if (client := policy_client(policy)) is not None:  # only a client that named itself
             info['client'] = client
@@ -557,6 +619,8 @@ def local_session_info(authority, ref):
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    if not info.get('provider'):  # unknown (an auto route before its agent builds): '' clears a viewer's
+        info.pop('provider', None)
     return info
 
 

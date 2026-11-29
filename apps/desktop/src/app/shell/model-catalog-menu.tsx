@@ -1,12 +1,5 @@
 import type { ModelOptionProvider, ModelOptionsResult, ModelPricing } from '@hermes/shared'
-import {
-  DEFAULT_REASONING_EFFORT,
-  planBlocks,
-  sectionAt,
-  splitRecommended,
-  usageLevel,
-  usageTag
-} from '@hermes/shared'
+import { DEFAULT_REASONING_EFFORT, planBlocks, sectionAt, splitRecommended, usageLevel, usageTag } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -45,6 +38,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
+import type { ModelSpeedOwner } from '@/lib/model-speed-options'
 import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
@@ -165,12 +159,16 @@ export interface ModelMenuController {
    *  need to batch it. Values are already capability-gated by the menu. */
   applyPreset: (
     preset: { effort?: string; fast?: boolean; serviceTier?: string },
-    row: { model: string; provider: string }
+    row: { model: string; provider: string },
+    pickToken?: number
   ) => void
+  /** Allocate an ownership token for a model pick so its trailing applyPreset
+   *  can verify no newer pick started on the same surface while it was in flight. */
+  beginSelect?: () => number
   current: ModelChoice
   presetFor: (provider: string, model: string) => { effort?: string; fast?: boolean; serviceTier?: string }
   /** Commit a model row. Return false to abort (a failed session switch). */
-  select: (model: string, provider: string) => Promise<boolean | void> | void
+  select: (model: string, provider: string, pickToken?: number) => Promise<boolean | void> | void
   /** Edit ONE option on a row. `isActive` says whether it's the current model. */
   setOptions: (
     patch: { effort?: string; fast?: boolean; serviceTier?: string },
@@ -288,6 +286,7 @@ export function ModelCatalogMenu({
     refetchInterval: query => nousPricingPoll(query.state.data, query.state.dataUpdateCount)
   })
 
+  const speedOwner = { gateway, ownerConnectionId, profile, request, sessionId }
   const loading = modelOptions.isPending && !modelOptions.data
 
   // Every local-models read in this menu sits behind the --local launch
@@ -441,8 +440,9 @@ export function ModelCatalogMenu({
     // is applied through setOptions below instead.
     const variantFast = !(caps?.fast ?? false) && !!family.fastId
     const targetId = variantFast && preset.fast === true ? family.fastId! : family.id
+    const pickToken = controller.beginSelect?.()
 
-    if ((await controller.select(targetId, provider.slug)) === false) {
+    if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
       return false
     }
 
@@ -462,7 +462,8 @@ export function ModelCatalogMenu({
         effort: (caps?.reasoning ?? true) ? (preset.effort ?? defaultEffort) : undefined,
         ...(controller.allowSpeed !== false ? { serviceTier: tier, fast: tier !== 'normal' } : {})
       },
-      { model: family.id, provider: provider.slug }
+      { model: family.id, provider: provider.slug },
+      pickToken
     )
 
     return true
@@ -788,6 +789,7 @@ export function ModelCatalogMenu({
                     onSubOpenChange={handleSubOpenChange}
                     provider={provider}
                     search={search}
+                    speedOwner={speedOwner}
                   />
                 </Fragment>
               ))}
@@ -846,6 +848,7 @@ export function ModelCatalogMenu({
                         onSubOpenChange={handleSubOpenChange}
                         provider={group.provider}
                         search={search}
+                        speedOwner={speedOwner}
                       />
                     </Fragment>
                   ))}
@@ -1009,6 +1012,7 @@ interface ModelFamilyRowProps {
   onSubOpenChange?: (open: boolean, key: string) => void
   provider: ModelOptionProvider
   search: string
+  speedOwner: ModelSpeedOwner
 }
 
 function rowSpeedSetting(
@@ -1052,7 +1056,8 @@ function ModelFamilyRow({
   onSelect,
   onSubOpenChange,
   provider,
-  search
+  search,
+  speedOwner
 }: ModelFamilyRowProps): ReactElement {
   const { t } = useI18n()
   const copy = t.shell.modelMenu
@@ -1239,6 +1244,17 @@ function ModelFamilyRow({
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}
+        speedCatalog={
+          provider.is_user_defined && controller.allowSpeed !== false
+            ? {
+                owner: speedOwner,
+                provider: provider.slug,
+                model: activeId ?? family.id,
+                models: provider.models ?? [],
+                on: effFast
+              }
+            : undefined
+        }
         ultrafastSupported={controller.allowSpeed !== false && (caps?.ultrafast ?? false)}
       />
     </DropdownMenuSub>
@@ -1480,7 +1496,10 @@ function nousPricingPoll(data: ModelOptionsResult | undefined, updates: number):
 // current-model pin above, so a pinned custom model lands under "Other models" instead of taking the
 // first pick's "Recommended" heading.
 function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]): ModelFamily[] {
-  const split = splitRecommended(provider, families.map(family => family.id))
+  const split = splitRecommended(
+    provider,
+    families.map(family => family.id)
+  )
 
   if (!split) {
     return families

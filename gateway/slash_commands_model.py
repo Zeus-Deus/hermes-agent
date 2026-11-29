@@ -38,8 +38,9 @@ def _fast_route_supports(model: str, runtime: dict, tier: Optional[str] = None) 
     one the session's next request actually carries, so proxies and other providers are refused."""
     from hermes_cli.models import resolve_fast_mode_overrides
 
-    return resolve_fast_mode_overrides(
-        model, provider=runtime.get("provider"), base_url=runtime.get("base_url"), tier=tier) is not None
+    from agent.fast_mode import fast_mode_route
+
+    return resolve_fast_mode_overrides(model, tier=tier, **fast_mode_route(runtime)) is not None
 
 
 # /reasoning display-toggle arguments -> show_reasoning value.
@@ -604,6 +605,12 @@ class GatewayModelCommandsMixin:
     async def _handle_model_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /model command — switch model. Taken under the switch lock BEFORE the first await so
         concurrent commands commit in issue order (see ``_model_switch_lock``)."""
+        from hermes_cli.codex_runtime_switch import runtime_flag_args
+        if (runtime_args := runtime_flag_args(event.get_command_args())) is not None:
+            # The access gate admitted /model; the runtime write is its own ``model-runtime`` permission.
+            if event.source is not None and (denied := self._check_slash_access(event.source, "model-runtime")):
+                return denied
+            return await self._handle_codex_runtime_command(event, args=runtime_args)
         async with self._model_switch_lock():
             return await self._handle_model_command_locked(event)
 
@@ -845,12 +852,15 @@ class GatewayModelCommandsMixin:
 
     # -------------------------------------------------- /codex-runtime, /personality
 
-    async def _handle_codex_runtime_command(self, event: MessageEvent) -> str:
-        """Handle /codex-runtime; a real change evicts the cached agent so the new api_mode applies
-        on the next message (avoids prompt-cache invalidation mid-session)."""
+    async def _handle_codex_runtime_command(self, event: MessageEvent, args: Optional[str] = None) -> str:
+        """Handle /codex-runtime and ``/model --runtime`` (``args`` = what follows the flag); a real change
+        evicts the cached agent so the new api_mode applies on the next message (avoids prompt-cache
+        invalidation mid-session)."""
         from hermes_cli import codex_runtime_switch as crs
 
-        new_value, errors = crs.parse_args(event.get_command_args().strip() if event else "")
+        if args is None:
+            args = event.get_command_args() if event else ""
+        new_value, errors = crs.parse_args(args.strip())
         if errors:
             return "❌ " + "\n❌ ".join(errors)
         try:
@@ -1100,7 +1110,7 @@ class GatewayModelCommandsMixin:
     async def _handle_fast_command(self, event: MessageEvent) -> Optional[str]:
         """Handle /fast — the CLI Priority Processing toggle; session-scoped unless ``--global``
         (persists agent.service_tier, parity with /model)."""
-        from agent.fast_mode import FAST_ARG_ALIASES, service_tier_word
+        from agent.fast_mode import FAST_ARG_ALIASES, fast_mode_route, service_tier_word
         from gateway.run import _load_gateway_config, _resolve_gateway_model
 
         # The /reasoning parser strips --global (any position) and normalizes unicode dashes.
@@ -1122,8 +1132,7 @@ class GatewayModelCommandsMixin:
             return t("gateway.fast.not_supported")
         args = FAST_ARG_ALIASES.get(args, args)
         from agent.codex_service_tiers import ultrafast_offered
-        ultrafast = ultrafast_offered(model, provider=runtime.get("provider"), base_url=runtime.get("base_url"),
-                                      access_token=runtime.get("api_key"))
+        ultrafast = ultrafast_offered(model, **fast_mode_route(runtime))
         if args == "ultrafast" and not ultrafast:
             return t("gateway.fast.ultrafast_not_supported", model=model)
         if args and args != "status":

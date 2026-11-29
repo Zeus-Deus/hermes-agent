@@ -3,7 +3,7 @@ import { type BillingBlock, type MessageCompletePayload, type PersistedTurn, typ
 
 import type { ErrorSurface } from '@/lib/error-surface'
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
-import type { MessageReaction, SessionMessage, UsageStats } from '@/types/hermes'
+import type { AgentWorktree, CodingWorkspaceBinding, MessageReaction, SessionMessage, UsageStats } from '@/types/hermes'
 
 export interface TimelinePartMetadata {
   toolResultMetadata?: ToolResultMetadata
@@ -37,6 +37,15 @@ export interface TimelinePartMetadata {
 
 export type ChatMessagePart = Exclude<ThreadMessageLike['content'], string>[number] & TimelinePartMetadata
 
+/** A card a plugin posted into the conversation (display kind `plugin_card`).
+ *  `directive` names a transcript directive the plugin's Desktop half claims;
+ *  its attrs are untrusted strings. Without a claim the row is its text. */
+export interface PluginCard {
+  pluginId: string
+  cardId: string
+  directive?: { name: string; attrs: Record<string, string> }
+}
+
 export type ChatMessage = {
   id: string
   role: SessionMessage['role']
@@ -44,6 +53,8 @@ export type ChatMessage = {
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
   asyncResultKind?: 'process'
+  /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
+  pluginCard?: PluginCard
   timestamp?: number
   completedAt?: number
   pending?: boolean
@@ -245,6 +256,8 @@ export type GatewayEventPayload = {
   // Lets the desktop app map runtime→stored for background sessions it hasn't
   // opened, so the sidebar working indicator updates without opening the chat.
   stored_session_id?: string
+  coding_workspace?: CodingWorkspaceBinding | null
+  agent_worktree?: AgentWorktree | null
   // moa.reference / moa.aggregating (Mixture of Agents per-model relay)
   label?: string
   index?: number

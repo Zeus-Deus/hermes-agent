@@ -86,6 +86,9 @@ class LiveSession:
     # (principal, effort) of a ``/reasoning`` command that arrived while a turn ran: applied in memory at
     # once, committed to the policy at the next boundary (gateway/session_setting_commands.py).
     pending_reasoning: tuple | None = None
+    # Folder a ``desktop_project`` tool call moved this chat to mid-turn: committed as its ``workspace``
+    # mutation at the next boundary (gateway/local_desktop_ui.py, session_mutation_policy.py).
+    pending_workspace: str | None = None
     # The background-review guard of a cold ``/refine`` (gateway/session_refine.py): its side agent is
     # per call, so the run token lives here; a second /refine joins it and the next turn cancels it.
     review: SimpleNamespace = field(default_factory=SimpleNamespace)
@@ -541,9 +544,9 @@ class SessionAuthority:
             if waiter is not None and not waiter.done():
                 waiter.set_exception(AuthorityRefusal(reason))
 
-    async def admit_automation(self, adapter, event, identity, replaces=None, fold=None):
+    async def admit_automation(self, adapter, event, identity, replaces=None, fold=None, *, replay=None):
         from gateway.session_automation import admit_automation
-        return await admit_automation(self, adapter, event, identity, replaces, fold)
+        return await admit_automation(self, adapter, event, identity, replaces, fold, replay=replay)
 
     async def admit_native(self, event):
         """Await current connector policy, then commit before ACK or scheduling execution."""
@@ -770,6 +773,8 @@ class SessionAuthority:
             # attachment fields it yields still pass the full payload-digest comparison below.
             return admission_row(store.admissions.find(principal_id=actor.subject, session_id=request.ref.session_id,
                                                        request_id=request.request_id))
+        from gateway.session_coding_workspace import verify_admission
+        await verify_admission(self, request.ref, admitted=admitted)
         payload = {'text': request.payload['text'], **finite, **admit_surface(request.payload),
                    **admit_display(request.payload), **admit_cli_turn(request.payload),
                    **admit_attachments(request.payload.get('attachments'), admitted=admitted)}
@@ -1147,6 +1152,8 @@ class SessionAuthority:
                 from gateway.session_deferred_pick import apply_deferred_pick
                 from gateway.session_setting_commands import apply_pending_reasoning
                 await apply_pending_reasoning(self, ref, live)
+                from gateway.session_mutation_policy import apply_pending_workspace
+                await apply_pending_workspace(self, ref, live)
                 await apply_deferred_pick(self, ref, live)
             if first is not None and live.source.platform == Platform.LOCAL:
                 from gateway.session_local_recovery import restore_local_session

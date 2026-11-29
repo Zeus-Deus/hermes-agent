@@ -2,7 +2,7 @@ import type * as React from 'react'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 import type { Tiered } from '@/store/interface-mode'
-import type { SessionMessage, UsageStats } from '@/types/hermes'
+import type { AgentWorktree, CodingWorkspaceBinding, SessionMessage, UsageStats } from '@/types/hermes'
 
 export interface ContextSuggestion {
   text: string
@@ -149,6 +149,8 @@ export interface PersistedDisplayTranscriptProvenance {
 }
 
 export interface ClientSessionState {
+  codingWorkspace?: CodingWorkspaceBinding | null
+  agentWorktree?: AgentWorktree | null
   storedSessionId: string | null
   transcriptAuthorityEpoch?: number
   transcriptProvenance?: PersistedDisplayTranscriptProvenance
@@ -157,6 +159,8 @@ export interface ClientSessionState {
   cwd: string
   model: string
   provider: string
+  revision?: number
+  modelRevision?: number
   reasoningEffort: string
   /** Gateway-reported wire level for `reasoningEffort`; '' until the backend
    *  has stamped the current pick (so a clamp is never inferred client-side). */

@@ -363,6 +363,48 @@ export interface Translations extends NoticeTranslations {
     continue: string
     importError: string
   }
+  codingWorkspace: {
+    openFailed: string
+    worktree: string
+    folder: string
+    project: string
+    workIn: string
+    noProject: string
+    newWorktree: string
+    existingWorktree: string
+    currentCheckout: string
+    agentWorktree: string
+    agentWorktreeNote: string
+    newChatHere: string
+    projectFolder: string
+    initializeGit: string
+    initializeGitDescription: string
+    initializeGitFailed: string
+    searchProjects: string
+    noProjects: string
+    projectsFailed: string
+    browse: string
+    base: string
+    dirty: string
+    clean: string
+    detached: string
+    dirtyNotCopied: string
+    createOnSend: string
+    shared: string
+    inUse: string
+    preparing: string
+    workInProject: string
+    useAsProject: string
+    newChat: string
+    binding: string
+    selectCheckout: string
+    folderFailed: string
+    unavailable: string
+
+    showControls: string
+    showControlsDescription: string
+    saveFailed: string
+  }
   common: {
     apply: string
     back: string
@@ -2296,6 +2338,20 @@ export interface Translations extends NoticeTranslations {
   }
 
   messaging: {
+    catalog: {
+      sectionTitle: string
+      badges: { official: string; verified: string }
+      notInstalled: string
+      intro: (name: string) => string
+      disclosure: string
+      install: string
+      installing: string
+      installed: (name: string) => string
+      installedDetail: string
+      installFailed: (name: string) => string
+      lazyOff: string
+      runCommand: string
+    }
     search: string
     statusFilter: Record<'all' | 'bad' | 'good' | 'muted' | 'warn', string>
     loading: string
@@ -3658,6 +3714,11 @@ export interface Translations extends NoticeTranslations {
       toggleApprovalMode: string
       toggleBackendVersion: string
       toggleCacheHitRate: string
+      promptCacheLive: string
+      promptCacheCold: string
+      promptCacheLiveTitle: (until: string) => string
+      promptCacheColdTitle: string
+      togglePromptCache: string
       toggleCommandCenter: string
       toggleContextUsage: string
       toggleRunningTimer: string

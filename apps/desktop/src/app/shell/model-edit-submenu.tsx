@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
+import { type ModelSpeedOwner, useModelSpeedOptions } from '@/lib/model-speed-options'
 import { isThinkingEnabled, reasoningEffortClamp, resolveReasoningEffort } from '@/lib/reasoning-effort'
 
 // Hermes' real reasoning levels live in lib/reasoning-effort; `none` is owned
@@ -103,6 +104,37 @@ interface ModelEditSubmenuProps {
   provider: string
   /** Whether this model supports reasoning effort. */
   reasoning: boolean
+  speedCatalog?: { owner: ModelSpeedOwner; provider: string; model: string; models: readonly string[]; on: boolean }
+}
+
+function CatalogSpeedContent({
+  props,
+  catalog
+}: {
+  props: ModelEditSubmenuProps
+  catalog: NonNullable<ModelEditSubmenuProps['speedCatalog']>
+}) {
+  const speed = useModelSpeedOptions(catalog.owner, catalog.provider, catalog.model)
+
+  return (
+    <ModelOptionsContent
+      {...props}
+      fastControl={
+        typeof speed?.fast === 'boolean'
+          ? resolveFastControl(catalog.model, catalog.models, speed.fast, catalog.on)
+          : props.fastControl
+      }
+      ultrafastSupported={speed?.ultrafast ?? props.ultrafastSupported}
+    />
+  )
+}
+
+export function ModelOptionsForRoute(props: ModelEditSubmenuProps) {
+  return props.speedCatalog ? (
+    <CatalogSpeedContent catalog={props.speedCatalog} props={props} />
+  ) : (
+    <ModelOptionsContent {...props} />
+  )
 }
 
 export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
@@ -113,7 +145,7 @@ export function ModelEditSubmenu(props: ModelEditSubmenuProps) {
   // row made opening the menu itself lag on large catalogs.
   return (
     <DropdownMenuSubContent className="w-52 p-0" sideOffset={4}>
-      <ModelOptionsContent {...props} />
+      <ModelOptionsForRoute {...props} />
     </DropdownMenuSubContent>
   )
 }

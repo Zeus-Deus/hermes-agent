@@ -492,9 +492,9 @@ export interface ConfigGetParams {
   cwd?: string | null
   session_id?: string | null
 }
-/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. */
+/** Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``, ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``, ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``. ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``). */
 export interface ConfigGetResult {
-  value?: string | null
+  value?: string | boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -555,6 +555,8 @@ export interface SessionLiveInfo {
   cwd?: string
   branch?: string | null
   project?: ProjectRef | null
+  coding_workspace?: CodingWorkspaceBinding | null
+  agent_worktree?: AgentWorktree | null
   terminal_backend?: string
   personality?: string
   running?: boolean
@@ -580,6 +582,26 @@ export interface ProjectRef {
   slug: string
   name: string
   primary_path?: string | null
+}
+/** ``tui_gateway/coding_workspaces.py::prepare_workspace`` receipt. The desktop sends it back verbatim as ``session.create`` ``coding_workspace``; the session echoes it in ``info`` with the server-owned ``artifactsPath``. The wire keys are camelCase, exactly as they travel. */
+export interface CodingWorkspaceBinding {
+  requestId: string
+  cwd: string
+  projectId?: string | null
+  sourcePath?: string | null
+  projectName?: string | null
+  mode?: CodingWorkspaceMode | null
+  branch?: string | null
+  repoRoot?: string | null
+  artifactsPath?: string | null
+}
+export type CodingWorkspaceMode = 'worktree' | 'existing' | 'current' | 'folder'
+/** ``tui_gateway/session_agent_worktree.py::_linked_worktree_for`` — the linked worktree the agent's terminal settled in when it is not the session's own workspace (display-only). */
+export interface AgentWorktree {
+  cwd: string
+  branch?: string | null
+  repoRoot: string
+  projectName: string
 }
 /** ``tui_gateway/server.py::_get_usage`` + ``agent/context_breakdown.py::context_usage_fields``. */
 export interface Usage {
@@ -607,6 +629,7 @@ export interface Usage {
   cost_usd?: number | null
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
+  cache_warm_until?: number | null
   [key: string]: unknown
 }
 /** ``gateway/session_usage.py::plan_gauge``: a window plan's allowance for the status bar. */
@@ -908,6 +931,17 @@ export interface ProviderUsageAccount {
   windows?: ProviderUsageWindow[]
   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
   resets_at?: string | null
+}
+export interface ModelSpeedOptionsParams {
+  profile?: string | null
+  session_id?: string | null
+  provider: string
+  model: string
+}
+/** Advertised tiers for a configured Responses route; empty for non-catalog routes. */
+export interface ModelSpeedOptionsResult {
+  fast?: boolean | null
+  ultrafast?: boolean | null
 }
 export interface ImageGenerateParams {
   prompt?: string | null
@@ -2099,10 +2133,13 @@ export interface CompletePathParams {
   profile?: string | null
   word?: string | null
   cwd?: string | null
+  cwd_explicit?: boolean | null
   session_id?: string | null
 }
-export interface CompletionItemsResult {
+/** An empty ``word`` answers no items but the directory completions would resolve against. */
+export interface CompletePathResult {
   items?: CompletionItem[]
+  sourceCwd?: string | null
 }
 /** One popover row; ``kind`` rides only on slash completions (command vs skill). */
 export interface CompletionItem {
@@ -2677,6 +2714,42 @@ export interface ProjectsForCwdResult {
   project?: ProjectInfo | null
   cwd: string
   branch?: string
+}
+export interface WorkspacePathParams {
+  profile?: string | null
+  path: string
+}
+/** ``coding_workspaces.inspect_workspace`` — ``repoRoot`` null means a plain (non-Git) folder. */
+export interface WorkspaceInspection {
+  path: string
+  repoRoot?: string | null
+  branch?: string | null
+  dirty?: boolean
+  worktrees?: WorkspaceTree[]
+  branches?: string[]
+}
+/** One ``git worktree list`` checkout of the inspected repository. */
+export interface WorkspaceTree {
+  path: string
+  branch?: string | null
+  isMain?: boolean
+  detached?: boolean
+  locked?: boolean
+  dirty?: boolean
+  activeSessionCount?: number
+}
+export interface ProjectsList {
+  projects: ProjectInfo[]
+}
+/** The desktop's checkout intent plus its draft ``requestId`` (the durable identity of the prepared checkout; required for ``worktree``). */
+export interface ProjectsWorkspacePrepareParams {
+  profile?: string | null
+  path: string
+  mode: CodingWorkspaceMode
+  projectId?: string | null
+  existingPath?: string | null
+  base?: string | null
+  requestId?: string | null
 }
 /** ``scan`` asks the host to walk the policy roots itself (remote-gateway desktop). */
 export interface ProjectsDiscoverReposParams {
@@ -3273,6 +3346,7 @@ export interface SessionCreateParams {
   hidden?: boolean
   room_plumbing?: boolean
   follow_profile_config?: boolean
+  coding_workspace?: CodingWorkspaceBinding | null
   idempotency_key?: string | null
 }
 /** One create-time transcript row (``session_history._coerce_seed_history``); ``text`` is the legacy alias of ``content``; only ``display_kind: "hidden"`` is accepted from the wire. Clients forward stored rows verbatim (``_row_id``, ``timestamp``, …) and the coercer drops what it does not use, so the row stays open. */
@@ -3545,6 +3619,29 @@ export interface SessionWorkspaceMoveResult {
   branch?: string | null
   git_repo_root?: string | null
 }
+/** ``cwd`` is the prepared checkout the client expects the session to be bound to. */
+export interface SessionWorkspaceVerifyParams {
+  session_id: string
+  profile?: string | null
+  cwd?: string | null
+}
+export interface SessionWorkspaceVerifyResult {
+  cwd: string
+  gatewayCwd: string
+}
+/** ``paths`` / ``@file:`` references in ``text`` are remapped from the source checkout into the session's prepared checkout; relative ones resolve against ``reference_cwd``. */
+export interface SessionWorkspaceReferencesParams {
+  session_id: string
+  profile?: string | null
+  paths: string[]
+  text?: string | null
+  reference_cwd?: string | null
+}
+/** ``paths[i]`` is the remapped path, or null when the reference stays as written. */
+export interface SessionWorkspaceReferencesResult {
+  paths: (string | null)[]
+  text?: string | null
+}
 export interface SessionCwdSetParams {
   session_id: string
   profile?: string | null
@@ -3565,6 +3662,8 @@ export interface SessionCwdSetResult {
   cwd?: string
   branch?: string | null
   project?: ProjectRef | null
+  coding_workspace?: CodingWorkspaceBinding | null
+  agent_worktree?: AgentWorktree | null
   terminal_backend?: string
   personality?: string
   running?: boolean
@@ -3691,6 +3790,7 @@ export interface SessionUsageResult {
   cost_usd?: number | null
   cost_status?: string | null
   plan_gauge?: PlanGauge | null
+  cache_warm_until?: number | null
   credits_lines?: string[] | null
   credits_usage_window?: boolean | null
   nous_route?: boolean | null
@@ -4005,11 +4105,13 @@ export interface CommandsCatalogResult {
   warning?: string
   plugin_discovery_error?: string
   plugin_commands?: Record<string, string>
+  retired?: Record<string, string>
 }
 export interface CommandCatalogMeta {
   argument_mode?: ArgumentMode | null
   desktop?: string | null
   desktop_subcommands?: string[] | null
+  slash_exec?: boolean | null
 }
 export type ArgumentMode = 'options' | 'text' | 'mixed'
 export interface CommandCategory {
@@ -4596,6 +4698,7 @@ export interface PluginToolsetRow {
   key: string
   label: string
   description: string
+  default_platforms?: string[] | null
 }
 /** ``toggle``: ``key``/``name`` + ``enable``; ``install``: ``identifier``/``repo`` or ``catalog_name`` (+ ``force``, ``enable``, ``ref``, ``inspected_sha`` = the commit ``inspect`` read: a custom source with no ``ref`` whose branch moved since is refused); ``inspect``: ``identifier``/``repo`` or ``catalog_name``; ``install_desktop``: ``identifier``/``repo`` (any source ``install`` takes) or ``catalog_name``, always with ``ref`` (the commit ``inspect`` read and the dialog showed; another commit is refused) (+ ``force``) — the desktop half onto the host that serves this client; ``remove_desktop``: ``name`` (+ ``force`` for a package's own half); ``update``: ``name`` (+ ``accept_capabilities`` to apply a re-pin that widened the plugin after the user confirmed the ``delta``, + ``force`` to apply an update whose security scan returned caution after the user saw the findings); ``remove``: ``name`` (user installs only); ``settings``: ``key`` + ``values`` (``{setting_key: value}``, non-secret schema keys only); ``presence``: ``names`` (catalog names, answered in that order); ``update_all``: no fields; ``auto_update``: ``enable`` to set ``plugins.auto_apply`` (omit to read it). */
 export interface PluginsManageParams {
@@ -5002,6 +5105,7 @@ export interface SessionStats {
   provider: string
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
+  prompt_cache_warm_until?: number | null
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -5248,6 +5352,7 @@ export interface CanonicalCreateParams {
   request_id?: string | null
   source?: 'cli' | 'tui' | 'gui' | 'acp' | 'tool' | 'oneshot'
   cwd?: string | null
+  coding_workspace?: CodingWorkspaceBinding | null
   row_cwd?: string | null
   model?: string | null
   provider?: string | null
@@ -5346,6 +5451,7 @@ export interface CanonicalSnapshotInfo {
   profile_id?: string | null
   profile_name?: string | null
   cwd?: string | null
+  coding_workspace?: CodingWorkspaceBinding | null
   edit_approval_policy?: 'ask' | 'workspace_session' | 'session' | null
   launch_request?: Record<string, unknown> | null
   client?: CanonicalClientLabel | null
@@ -5362,6 +5468,18 @@ export interface CanonicalSnapshotInfo {
   tool_count?: number | null
   credential_hint?: string | null
   config_warning?: string | null
+}
+export interface CanonicalWorkspaceVerifyParams {
+  profile?: string | null
+  session_id: string
+  cwd?: string | null
+}
+export interface CanonicalWorkspaceReferencesParams {
+  profile?: string | null
+  session_id: string
+  paths: string[]
+  text?: string | null
+  reference_cwd?: string | null
 }
 export interface CanonicalResumeParams {
   profile?: string | null
@@ -5534,7 +5652,7 @@ export interface CanonicalReplaceQueuedParams {
   title_preview?: string | null
 }
 export interface CanonicalConfigGetResult {
-  value?: string | null
+  value?: string | boolean | null
   display?: string | null
   tool_progress?: string | null
   model?: string | null
@@ -6131,6 +6249,7 @@ export interface SessionUsagePayload {
   provider?: string | null
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
+  prompt_cache_warm_until?: number | null
 }
 /** ``prompt_turn._invoke_agent`` ``_on_session_title`` hook. */
 export interface SessionTitlePayload {
@@ -6144,6 +6263,17 @@ export interface ReactionPayload {
 /** ``server`` background_review_callback. */
 export interface ReviewSummaryPayload {
   text: string
+}
+/** ``gateway.session_completion_notes`` after a plugin card's note row committed. */
+export interface PluginCardPayload {
+  plugin_id: string
+  card_id: string
+  text: string
+  directive?: PluginCardDirectivePayload | null
+}
+export interface PluginCardDirectivePayload {
+  name: string
+  attrs?: Record<string, string>
 }
 /** A session-authority local-viewer turn: one line the agent printed through ``_print_fn`` (subagent completion, compaction, errors, budget notices), which main's classic CLI rendered through ``_agent_status_print``. */
 export interface AgentPrintPayload {
@@ -6210,8 +6340,10 @@ export interface NotificationShowPayload {
   id?: string | null
   detail?: string | null
 }
+/** ``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright. */
 export interface NotificationClearPayload {
   key: string
+  scope?: 'session' | 'account' | null
 }
 /** ``tools/tip_tool.py``. */
 export interface TipShowPayload {
@@ -6457,7 +6589,7 @@ export interface RpcMethods {
   /** Categorized slash metadata (registry, quick, plugin, skill) for completion menus. */
   'commands.catalog': { params: CommandsCatalogParams; result: CommandsCatalogResult }
   /** Path / @-reference completions for the composer (files, folders, profiles, plugin providers). */
-  'complete.path': { params: CompletePathParams; result: CompletionItemsResult }
+  'complete.path': { params: CompletePathParams; result: CompletePathResult }
   /** Ranked slash-command / skill completions for a ``/`` token. */
   'complete.slash': { params: CompleteSlashParams; result: CompleteSlashResult }
   /** Read one normalised config value (or the whole effective config) the way the UIs render it. */
@@ -6642,6 +6774,8 @@ export interface RpcMethods {
   'model.options': { params: ModelOptionsParams; result: ModelOptionsResult }
   /** Save an API key for a provider and return its refreshed inventory row. */
   'model.save_key': { params: ModelSaveKeyParams; result: ModelSaveKeyResult }
+  /** Read advertised speed tiers for one saved provider and model on the owning profile. */
+  'model.speed_options': { params: ModelSpeedOptionsParams; result: ModelSpeedOptionsResult }
   /** Write onboarding.run in the root profile's config.yaml; answers the new state. */
   'onboarding.set_run': { params: OnboardingSetRunParams; result: OnboardingRunStateResult }
   /** Skip setup: end the session's onboarding run and close the card that waits. */
@@ -6744,6 +6878,16 @@ export interface RpcMethods {
   'projects.tree': { params: ProjectsTreeParams; result: ProjectsTreeResult }
   /** Patch a project's display fields; answers the refreshed project. */
   'projects.update': { params: ProjectsUpdateParams; result: ProjectResult }
+  /** ``git init`` + an empty root commit for a plain folder (user files stay untracked); answers the fresh inspection. */
+  'projects.workspace.initialize': { params: WorkspacePathParams; result: WorkspaceInspection }
+  /** Read-only Git inspection of a folder for the checkout picker (worktrees, branches, dirty state). */
+  'projects.workspace.inspect': { params: WorkspacePathParams; result: WorkspaceInspection }
+  /** Resolve (and for ``worktree`` create) the checkout a new coding session binds to; the receipt is sent back verbatim as ``session.create`` ``coding_workspace``. */
+  'projects.workspace.prepare': { params: ProjectsWorkspacePrepareParams; result: CodingWorkspaceBinding }
+  /** Projects the checkout picker can open, most recently used first: unarchived, folder still on disk, one per primary path. Read-only; missing folders stay stored. */
+  'projects.workspace.recent': { params: ProfileParams; result: ProjectsList }
+  /** The project owning a folder's repository root, created on first use. */
+  'projects.workspace.register': { params: WorkspacePathParams; result: ProjectResult }
   /** Run a task on a fresh agent in the background; the answer arrives as background.complete. */
   'prompt.background': { params: SideAgentParams; result: TaskIdResult }
   /** Side question over a snapshot of the live conversation; the answer arrives as btw.complete. */
@@ -6828,6 +6972,10 @@ export interface RpcMethods {
   'session.usage': { params: SessionUsageParams; result: SessionUsageResult }
   /** Re-home a stored session's workspace; git identity is replaced and a live agent follows. */
   'session.workspace.move': { params: SessionWorkspaceMoveParams; result: SessionWorkspaceMoveResult }
+  /** Remap composer file references into the session's coding workspace before submit (4016 on escape). */
+  'session.workspace.references': { params: SessionWorkspaceReferencesParams; result: SessionWorkspaceReferencesResult }
+  /** Probe that a live coding-workspace session's gateway and terminal still sit in the prepared checkout (4016 when it drifted or the session has no binding). */
+  'session.workspace.verify': { params: SessionWorkspaceVerifyParams; result: SessionWorkspaceVerifyResult }
   /** Strict provider check through the same runtime resolution the agent uses on session creation. */
   'setup.runtime_check': { params: SetupRuntimeCheckParams; result: SetupRuntimeCheckResult }
   /** Loose provider check: is ANY provider auth state discoverable for the (launch or named) profile. */
@@ -6858,7 +7006,7 @@ export interface RpcMethods {
   'shell.exec': { params: ShellExecParams; result: ShellExecResult }
   /** Skills hub backend: list the profile's skills or search / browse / inspect / install from the hub. */
   'skills.manage': { params: SkillsManageParams; result: SkillsManageResult }
-  /** Re-scan skill dirs; the pre-rendered ``output`` is what /reload-skills prints. */
+  /** Re-scan skill dirs; the pre-rendered ``output`` is what /reload skills prints. */
   'skills.reload': { params: SkillsReloadParams; result: SkillsReloadResult }
   /** Execute a slash command against the session's slash worker (or a live/plugin shortcut). */
   'slash.exec': { params: SlashExecParams; result: SlashExecResult }
@@ -7058,6 +7206,7 @@ export const RPC_METHODS = [
   'model.disconnect',
   'model.options',
   'model.save_key',
+  'model.speed_options',
   'onboarding.set_run',
   'onboarding.skip',
   'onboarding.start',
@@ -7109,6 +7258,11 @@ export const RPC_METHODS = [
   'projects.set_primary',
   'projects.tree',
   'projects.update',
+  'projects.workspace.initialize',
+  'projects.workspace.inspect',
+  'projects.workspace.prepare',
+  'projects.workspace.recent',
+  'projects.workspace.register',
   'prompt.background',
   'prompt.btw',
   'prompt.submit',
@@ -7151,6 +7305,8 @@ export const RPC_METHODS = [
   'session.undo',
   'session.usage',
   'session.workspace.move',
+  'session.workspace.references',
+  'session.workspace.verify',
   'setup.runtime_check',
   'setup.status',
   'shared_metrics.desktop_daily',
@@ -7291,6 +7447,8 @@ export interface CanonicalRpcMethods {
   'session.steer': { params: CanonicalCorrectionParams; result: CanonicalCorrectionResult }
   /** One page of a stored conversation's display rows across its compression lineage (live rows and rows a compaction archived, each logical message once, and each compaction handoff as a `row_kind: 'compaction'` row at its position), from the oldest or the newest. Never attaches the caller. A page holds at most `limit` (1-500) rows, compaction rows included, plus up to 64 tool results of the call at its edge, and at most 2 MiB of JSON, cut between tool groups (a single larger row keeps only its role, kind, time, ids and the head of its text, and carries `truncated`). Oldest order: read on until a page is empty, then poll with the same `next_cursor` for the rows written since; `reset: true` means the rows the cursor covered changed shape, so the reply starts again from the first page. Latest order: read on until `next_cursor` is null; its cursor stays valid across later compactions and turns. A rotated lineage past `sessions.max_resume_messages` pages only its current segment (a cursor from before it crossed, or a latest-order cursor from before a compaction rotated that segment, answers `reset: true`). With `subagent_id`: a delegated child of the session (running: through the parent's roster; finished: through its stored row, when its ancestry reaches this conversation); a foreign or unknown child is `available: false`. Refusals: invalid_params (a cursor issued for another session, child or order, or not by this read), not_found, permission_denied, profile_mismatch. */
   'session.transcript': { params: StoredTranscriptParams; result: StoredTranscriptResult }
+  'session.workspace.references': { params: CanonicalWorkspaceReferencesParams; result: SessionWorkspaceReferencesResult }
+  'session.workspace.verify': { params: CanonicalWorkspaceVerifyParams; result: SessionWorkspaceVerifyResult }
   /** Ink ``!cmd`` / ``{!cmd}`` on the shared owner: one safe command for a local session, in its frozen launch cwd (``gateway/session_shell.py``). */
   'shell.exec': { params: CanonicalShellExecParams; result: ShellExecResult }
   /** Adopt a registered execution after verifying the live producer claim. */
@@ -7352,6 +7510,8 @@ export const CANONICAL_RPC_METHODS = [
   'session.stats',
   'session.steer',
   'session.transcript',
+  'session.workspace.references',
+  'session.workspace.verify',
   'shell.exec',
   'worker.adopt',
   'worker.persist',
@@ -7498,6 +7658,8 @@ export interface BackendGatewayEventMap {
   'pet.hatch.progress': PetHatchProgressPayload
   /** gateway_state.json moved; refetch platform status. */
   'platforms.changed': ChangeSignalPayload
+  /** A plugin posted a card into the session (a note, no model turn). */
+  'plugin.card': PluginCardPayload
   /** Close the preview pane or one tab. */
   'preview.close': PreviewClosePayload
   /** Open a URL / file in the desktop preview pane. */
@@ -7621,6 +7783,7 @@ export const GATEWAY_EVENT_TYPES = [
   'pet.generate.progress',
   'pet.hatch.progress',
   'platforms.changed',
+  'plugin.card',
   'preview.close',
   'preview.open',
   'preview.restart.complete',

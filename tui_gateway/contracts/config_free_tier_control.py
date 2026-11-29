@@ -42,9 +42,10 @@ class ConfigProviderRef(OpenModel):
 class ConfigGetResult(Result):
     """Union of every getter's payload: ``value`` for the simple words, ``config`` for ``full``,
     ``mtime`` / ``mcp_rev`` for the poller, ``model`` / ``provider`` / ``providers`` for ``provider``,
-    ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``."""
+    ``home`` / ``display`` for ``profile``, ``cwd`` / ``branch`` for ``project``, ``prompt``.
+    ``value`` is a bool only for ``daybreak`` (the on/off switch Desktop reads as ``value === true``)."""
 
-    value: str | None = None
+    value: str | bool | None = None
     display: str | None = None
     tool_progress: str | None = None
     model: str | None = None
@@ -598,6 +599,23 @@ class ModelOptionsResult(Result):
 
 method("model.options", params=ModelOptionsParams, result=ModelOptionsResult,
        doc="Provider/model inventory for the picker, layered over the session's live provider when given.")
+
+
+class ModelSpeedOptionsParams(ProfileParams):
+    session_id: str | None = None
+    provider: str = Field(min_length=1, max_length=255)
+    model: str = Field(min_length=1, max_length=512)
+
+
+class ModelSpeedOptionsResult(Result):
+    """Advertised tiers for a configured Responses route; empty for non-catalog routes."""
+
+    fast: bool | None = None
+    ultrafast: bool | None = None
+
+
+method("model.speed_options", params=ModelSpeedOptionsParams, result=ModelSpeedOptionsResult,
+       doc="Read advertised speed tiers for one saved provider and model on the owning profile.")
 
 
 # ── image.generate ────────────────────────────────────────────────────────────────────────────

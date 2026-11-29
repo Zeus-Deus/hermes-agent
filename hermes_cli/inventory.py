@@ -7,7 +7,7 @@ import logging
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from threading import Lock, Thread, current_thread
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 from datetime import UTC
 
 _pricing_prewarm_lock = Lock()
@@ -25,16 +25,32 @@ class ConfigContext:
     user_providers: dict
     custom_providers: list
     excluded_providers: list = None
+    current_api_mode: str = ""
 
     def with_overrides(
         self, *, current_provider: Optional[str] = None, current_model: Optional[str] = None,
-        current_base_url: Optional[str] = None,
+        current_base_url: Optional[str] = None, current_api_mode: Optional[str] = None,
     ) -> ConfigContext:
-        """Copy with TRUTHY overrides applied: the TUI reads agent attributes that may be empty strings
-        before an agent is spawned — empties must not clobber the disk-config values."""
+        """Overlay live values without inheriting an old provider's endpoint or transport."""
+        from hermes_cli.route_identity import normalize_route_base_url
+
         overrides = (("current_provider", current_provider), ("current_model", current_model),
                      ("current_base_url", current_base_url))
         kw = {k: v for k, v in overrides if v}
+        old_provider = self.current_provider.strip().lower()
+        new_provider = (current_provider or old_provider).strip().lower()
+        old_url = normalize_route_base_url(self.current_base_url)
+        new_url = normalize_route_base_url(current_base_url)
+        # The gateway may replace its bare runtime label with a saved name at
+        # the same known URL. That alone is not a provider switch.
+        named_custom = old_provider == "custom" and new_provider.startswith("custom:") and new_url and new_url == old_url
+        provider_changed = (new_provider.removeprefix("custom:") != old_provider.removeprefix("custom:")
+                            and not named_custom)
+        if provider_changed and not current_base_url:
+            kw["current_base_url"] = ""
+        model_changed = bool(current_model and current_model != self.current_model)
+        if current_api_mode or provider_changed or model_changed or (new_url and new_url != old_url):
+            kw["current_api_mode"] = current_api_mode or ""
         return replace(self, **kw) if kw else self
 
 
@@ -45,12 +61,14 @@ def load_picker_context() -> ConfigContext:
     )
     cfg = load_config()
     model_cfg = cfg.get("model", {})
+    current_api_mode = ""
     if isinstance(model_cfg, dict):
         # YAML parses unquoted scalars as int (`provider: 2070`); keep strings so picker/options
         # paths never call `.strip()` on an int.
         current_model = str(model_cfg.get("default", model_cfg.get("name", "")) or "")
         current_provider = coerce_provider_id(model_cfg.get("provider", ""))
         current_base_url = str(model_cfg.get("base_url", "") or "")
+        current_api_mode = str(model_cfg.get("api_mode", "") or "")
     else:  # config.model can be a bare string in older configs
         current_model, current_provider, current_base_url = (str(model_cfg) if model_cfg else ""), "", ""
     excluded = cfg.get("model_catalog", {}).get("excluded_providers") or []
@@ -59,6 +77,7 @@ def load_picker_context() -> ConfigContext:
         user_providers=stringify_provider_map(cfg.get("providers")),
         custom_providers=get_compatible_custom_providers(cfg),
         excluded_providers=excluded if isinstance(excluded, list) else [],
+        current_api_mode=current_api_mode,
     )
 
 
@@ -143,7 +162,11 @@ def build_models_payload(
         except Exception:
             metadata_config = None
     if capabilities:
-        _apply_capabilities(rows, metadata_config=metadata_config, relay_daybreak=relay_daybreak)
+        # Speed catalogs follow the model-discovery probe policy, so a normal open stays a read path.
+        _apply_capabilities(rows, metadata_config=metadata_config, current_api_mode=ctx.current_api_mode,
+                            current_base_url=ctx.current_base_url, current_model=ctx.current_model,
+                            relay_daybreak=relay_daybreak, catalog_probe=lambda row: bool(
+            probe_custom_providers or (probe_current_custom_provider and row.get("is_current"))))
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
     _apply_custom_aliases(rows)
@@ -523,14 +546,17 @@ def _reasoning_catalog_reader(slug: str):
     return read
 
 
-def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None, relay_daybreak: bool = False) -> None:
+def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None,
+                        catalog_probe: Callable[[dict], bool] | None = None,
+                        current_api_mode: str = "", current_base_url: str = "", current_model: str = "",
+                        relay_daybreak: bool = False) -> None:
     """Attach ``{model: {fast, reasoning, ...}}`` per row. ``reasoning`` defaults True when the catalog is
     silent (the dial is a no-op on models that ignore it; hiding it from a capable model is worse). A
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``relay_daybreak`` marks Daybreak on
     an opted-in relay's rows: only the chat model menu sets it, so settings editors never offer it there."""
     from agent.codex_service_tiers import daybreak_models, ultrafast_offered
-    from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
+    from hermes_cli.models import resolve_fast_mode_overrides
 
     try:
         from agent.models_dev import get_model_capabilities
@@ -550,6 +576,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
         daybreak = set() if _app_server else daybreak_models(
             row.get("models") or [], provider=slug, base_url=row.get("api_url"), config=metadata_config,
             relays=relay_daybreak)
+        row_speed_route = {"provider": slug, "base_url": row.get("api_url"), "config": metadata_config,
+                           "catalog_probe": catalog_probe is None or catalog_probe(row)}
         for model in row.get("models") or []:
             reasoning = True
             if get_model_capabilities is not None and slug:
@@ -560,11 +588,13 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 except Exception:
                     reasoning = True
 
-            fast = resolve_fast_mode_overrides(
-                model, provider=slug, base_url=row.get("api_url")) is not None
+            speed_route = row_speed_route
+            if row.get("is_current") and model == current_model:
+                speed_route = {**row_speed_route, "api_mode": current_api_mode,
+                               "base_url": current_base_url or row_speed_route["base_url"]}
+            fast = resolve_fast_mode_overrides(model, **speed_route) is not None
             entry: dict[str, Any] = {"fast": fast, "reasoning": reasoning}
-            if fast and model_supports_ultrafast(model) and ultrafast_offered(
-                    model, provider=slug, base_url=row.get("api_url")):
+            if ultrafast_offered(model, **speed_route):
                 entry["ultrafast"] = True
             if model in daybreak:
                 entry["daybreak"] = True

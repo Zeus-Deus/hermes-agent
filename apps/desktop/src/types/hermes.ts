@@ -417,7 +417,34 @@ export interface RelayLinkCodeState {
   state: 'inactive' | 'pending' | 'refused'
 }
 
+/** A catalog messaging platform the profile has not installed (`available` on the platforms list):
+ *  picking it installs and enables the plugin, then its own card takes over. */
+export interface MessagingCatalogPlatform {
+  badge: 'official' | 'verified'
+  /** '' when a pick can install it; else a reason code (`lazy_installs_off`). */
+  blocked: string
+  blocked_reason: string
+  disclosure: string
+  /** The one command that installs it into this profile from a terminal. */
+  install_command: string
+  name: string
+  summary: string
+  title: string
+}
+
+export interface MessagingCatalogInstallResponse {
+  error?: string
+  install_command?: string
+  ok: boolean
+  /** Platform ids the installed plugin registered (its card to open). */
+  platforms?: string[]
+  plugin_name?: string
+  warnings?: string[]
+}
+
 export interface MessagingPlatformsResponse {
+  /** Absent on backends that predate catalog installs from this page. */
+  available?: MessagingCatalogPlatform[]
   platforms: MessagingPlatformInfo[]
 }
 
@@ -495,6 +522,7 @@ export interface HermesConfig {
     tool_progress?: boolean | string
   }
   desktop?: {
+    coding?: { show_controls?: boolean; default_checkout?: 'worktree' | 'current' }
     font_family?: string
     repo_scan_enabled?: boolean
     repo_scan_roots?: string[]
@@ -846,7 +874,30 @@ export interface SessionResumeResult {
   turn_started_at?: number | null
 }
 
+export interface CodingWorkspaceBinding {
+  requestId: string
+  sourcePath: string
+  cwd: string
+  projectId: string
+  branch: string | null
+  repoRoot: string | null
+  projectName?: string
+  mode?: 'worktree' | 'existing' | 'current' | 'folder'
+}
+
+/** The linked git worktree the agent's terminal activity settled in, when that
+ *  tree is NOT the session's own workspace (e.g. the agent ran `git worktree add`
+ *  mid-chat and worked there via `workdir=`). Display-only: never a re-home. */
+export interface AgentWorktree {
+  cwd: string
+  branch: string | null
+  repoRoot: string
+  projectName: string
+}
+
 export interface SessionRuntimeInfo {
+  coding_workspace?: CodingWorkspaceBinding | null
+  agent_worktree?: AgentWorktree | null
   stored_session_id?: string
   pending_submissions?: unknown
   /** Canonical snapshot only: the session replay epoch and event sequence its pending set reflects. */
@@ -864,6 +915,7 @@ export interface SessionRuntimeInfo {
   model?: string
   personality?: string
   provider?: string
+  revision?: number
   reasoning_effort?: string
   /** What the route actually sends for `reasoning_effort` (empty when unset; equal when verbatim). */
   reasoning_effort_wire?: string
@@ -881,6 +933,8 @@ export interface UsageStats {
   avg_tps?: number
   /** Session prompt-cache hit rate, 0–100. Omitted (not 0) when the provider reports no cache reads. */
   cache_hit_pct?: number
+  /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
+  cache_warm_until?: number
   calls: number
   /** Successful context compressions in the current live agent runtime. */
   compressions?: number
