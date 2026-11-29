@@ -252,6 +252,7 @@ export const arChat = {
     goalBlocked: 'الهدف متعذر',
     goalNeedsYou: 'الهدف بانتظارك',
     goalDone: 'اكتمل الهدف',
+    goalInterrupted: 'منقطع',
     goalPaused: 'الهدف متوقف مؤقتًا',
     goalWaiting: 'الهدف قيد الانتظار',
     subagents: count => `${count} ${count === 1 ? 'وكيل فرعي' : 'وكيل فرعي'}`,

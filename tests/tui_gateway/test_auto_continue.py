@@ -548,6 +548,246 @@ def test_failed_agent_build_leaves_marker_for_retry(
     assert read_turn_marker(marker_home, "session-key") is not None
 
 
+# ── A dead turn that is not re-run parks its active /goal as resumable ──
+
+
+@pytest.fixture()
+def goal_home(monkeypatch, marker_home):
+    """Persist goal state in the same temp home the markers use."""
+    import pathlib
+
+    monkeypatch.setattr(pathlib.Path, "home", lambda: marker_home)
+    monkeypatch.setenv("HERMES_HOME", str(marker_home))
+    from hermes_cli.goals import manager as goals
+
+    goals._DB_CACHE.clear()
+    yield marker_home
+    goals._DB_CACHE.clear()
+
+
+@pytest.fixture()
+def dead_writer(monkeypatch):
+    """The marker's writer is gone, as after a real crash (the tests write markers from this live process)."""
+    monkeypatch.setattr(server, "marker_writer_state", lambda marker: "dead")
+
+
+def _set_goal(session_key, text="ship the release", *, status="active", turns_used=0):
+    from hermes_cli.goals import GoalManager
+
+    mgr = GoalManager(session_id=session_key)
+    mgr.set(text)
+    mgr.state.turns_used = turns_used
+    mgr._save()
+    if status != "active":
+        mgr.pause(reason="user-paused")
+    return mgr
+
+
+def _age_marker_past_freshness(monkeypatch):
+    monkeypatch.setattr(
+        server, "time", types.SimpleNamespace(time=lambda: time.time() + 3600)
+    )
+
+
+# The stored reason is wire: clients tell this pause apart by its "interrupted: " prefix.
+_INTERRUPTED = "interrupted: the app or its backend stopped before the turn could finish"
+
+
+def _control_updates(emits):
+    return [payload["control"] for event, sid, payload in emits
+            if event == "session.control.update" and sid == "sid"]
+
+
+def test_stale_marker_parks_the_active_goal_instead_of_leaving_it_stranded(
+    emits, schedule_env, goal_home, dead_writer, monkeypatch
+):
+    """Past the freshness window nothing re-runs the turn, so the goal must not keep
+    claiming to be active: it becomes a pause the user can resume, turns intact."""
+    from hermes_cli.goals import load_goal
+
+    _set_goal("session-key", "finish the migration", turns_used=6)
+    record_turn_start(goal_home, "session-key", "old prompt")
+    _age_marker_past_freshness(monkeypatch)
+
+    result = server._maybe_schedule_auto_continue("sid", _session(), "session-key")
+
+    # Exactly what a stale marker has always answered: no descriptor, no turn, marker gone.
+    assert result is None
+    assert not schedule_env
+    assert read_turn_marker(goal_home, "session-key") is None
+    goal = load_goal("session-key")
+    assert (goal.status, goal.paused_reason, goal.turns_used) == ("paused", _INTERRUPTED, 6)
+
+
+def test_parked_goal_is_published_in_the_existing_snapshot_shape(
+    emits, schedule_env, goal_home, dead_writer, monkeypatch
+):
+    """Deferred hydration can find the dead turn after the client's first control read, so
+    the change is pushed; the snapshot gains no field, only an ordinary paused goal."""
+    _set_goal("session-key")
+    session = _session()
+    fields_before = set(server._snapshot_control("session-key")["goal"])
+    record_turn_start(goal_home, "session-key", "prompt")
+    _age_marker_past_freshness(monkeypatch)
+
+    server._maybe_schedule_auto_continue("sid", session, "session-key")
+
+    (update,) = _control_updates(emits)
+    assert update == server._snapshot_control("session-key")
+    assert (update["goal"]["status"], update["goal"]["paused_reason"]) == ("paused", _INTERRUPTED)
+    assert set(update["goal"]) == fields_before | {"paused_reason"}
+
+
+def test_fresh_marker_with_an_active_goal_auto_continues_exactly_as_before(
+    emits, schedule_env, goal_home, dead_writer
+):
+    """Inside the window the interrupted turn is re-run for every client, goal or not:
+    same descriptor, same continuation note, and the goal is never paused."""
+    from hermes_cli.goals import load_goal
+
+    _set_goal("session-key")
+    record_turn_start(goal_home, "session-key", "fix the flaky test")
+
+    result = server._maybe_schedule_auto_continue("sid", _session(), "session-key")
+
+    assert set(result) == {"attempt", "interrupted_at"}
+    assert result["attempt"] == 1
+    (text, kwargs), = schedule_env
+    assert text.startswith("[System note: Your previous turn was interrupted")
+    assert kwargs["display_kind"] == "auto_continue"
+    assert load_goal("session-key").status == "active"
+    assert not _control_updates(emits)
+
+
+@pytest.mark.parametrize("config, attempts", [
+    ({}, 2),  # crash-loop breaker tripped
+    ({"desktop": {"auto_continue": {"enabled": False}}}, 0),
+])
+def test_goal_is_parked_whenever_the_dead_turn_is_not_re_run(
+    emits, schedule_env, goal_home, dead_writer, monkeypatch, config, attempts
+):
+    from hermes_cli.goals import load_goal
+
+    _set_goal("session-key")
+    record_turn_start(goal_home, "session-key", "crashy prompt", attempts=attempts)
+    monkeypatch.setattr(server, "_load_cfg", lambda: config)
+
+    result = server._maybe_schedule_auto_continue("sid", _session(), "session-key")
+
+    assert result is None
+    assert not schedule_env
+    goal = load_goal("session-key")
+    assert (goal.status, goal.paused_reason) == ("paused", _INTERRUPTED)
+
+
+def test_marker_of_a_living_writer_never_parks_the_goal(
+    emits, schedule_env, goal_home, monkeypatch
+):
+    """Only a dead writer proves the turn died. A stale marker this live process wrote is
+    cleared as before, but its goal may still be running and is left alone."""
+    from hermes_cli.goals import load_goal
+
+    _set_goal("session-key")
+    record_turn_start(goal_home, "session-key", "old prompt")
+    _age_marker_past_freshness(monkeypatch)
+
+    assert server._maybe_schedule_auto_continue("sid", _session(), "session-key") is None
+
+    assert read_turn_marker(goal_home, "session-key") is None
+    assert load_goal("session-key").status == "active"
+    assert not _control_updates(emits)
+
+
+def test_stale_marker_does_not_pause_a_replacement_goal(emits, schedule_env, goal_home, dead_writer, monkeypatch):
+    from hermes_cli.goals import load_goal
+
+    record_turn_start(goal_home, "session-key", "old prompt")
+    _age_marker_past_freshness(monkeypatch)
+    goal = _set_goal("session-key", "new goal")
+    goal.state.created_at = server.time.time()
+    goal._save()
+
+    assert server._maybe_schedule_auto_continue("sid", _session(), "session-key") is None
+    assert load_goal("session-key").status == "active"
+    assert not _control_updates(emits)
+
+
+def test_unknown_writer_is_not_proof_of_a_crash(emits, schedule_env, goal_home, monkeypatch):
+    from hermes_cli.goals import load_goal
+
+    _set_goal("session-key")
+    record_turn_start(goal_home, "session-key", "old prompt")
+    monkeypatch.setattr(server, "marker_writer_state", lambda marker: "unknown")
+    _age_marker_past_freshness(monkeypatch)
+
+    assert server._maybe_schedule_auto_continue("sid", _session(), "session-key") is None
+    assert load_goal("session-key").status == "active"
+    assert not _control_updates(emits)
+
+
+@pytest.mark.parametrize("queued", [False, True])
+@pytest.mark.parametrize("isolated", [False, True])
+@pytest.mark.parametrize("hidden", [False, True])
+def test_only_a_user_submit_picks_up_the_interruption(
+    emits, schedule_env, goal_home, monkeypatch, queued, isolated, hidden
+):
+    """The shared turn runner also runs wakeups. Recover at a real submit, not every turn."""
+    from hermes_cli.goals import load_goal
+
+    _set_goal("session-key", turns_used=6).pause(reason=_INTERRUPTED)
+    session = _session(running=queued)
+    monkeypatch.setitem(server._sessions, "sid", session)
+    monkeypatch.setattr(server, "_ensure_active_session_slot", lambda *_: None)
+    monkeypatch.setattr(server, "_require_transcript_owner", lambda *_: None)
+    monkeypatch.setattr(server, "_wait_agent_for_prompt", lambda *_: None)
+    monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_: isolated)
+    monkeypatch.setattr(server, "_persist_session_row_for_submit", lambda *_: None)
+    monkeypatch.setattr(server, "_persist_queued_user_row", lambda *_: None)
+    monkeypatch.setattr(server, "_submit_prompt_to_compute_host",
+                        lambda *_a, **_kw: {"result": {"status": "streaming"}})
+    params = {"session_id": "sid", "text": "continue", "queued": queued}
+    if hidden:
+        params["display_kind"] = "hidden"
+    reply = server._methods["prompt.submit"]("rid", params)
+    assert reply["result"]["status"] == ("queued" if queued else "streaming")
+    if queued:
+        assert load_goal("session-key").status == "paused"
+        session["running"] = False
+        assert server._drain_queued_prompt("rid", "sid", session)
+
+    goal = load_goal("session-key")
+    assert goal.status == ("paused" if hidden else "active")
+    assert goal.turns_used == 6
+    assert bool(_control_updates(emits)) is not hidden
+
+
+def test_deliberately_paused_goal_keeps_its_own_pause(
+    emits, schedule_env, goal_home, dead_writer, monkeypatch
+):
+    from hermes_cli.goals import load_goal
+
+    _set_goal("session-key", status="paused")
+    record_turn_start(goal_home, "session-key", "old prompt")
+    _age_marker_past_freshness(monkeypatch)
+
+    assert server._maybe_schedule_auto_continue("sid", _session(), "session-key") is None
+
+    assert load_goal("session-key").paused_reason == "user-paused"
+    assert not _control_updates(emits)
+
+
+def test_session_without_a_goal_keeps_the_plain_stale_marker_behaviour(
+    emits, schedule_env, goal_home, dead_writer, monkeypatch
+):
+    record_turn_start(goal_home, "session-key", "old prompt")
+    _age_marker_past_freshness(monkeypatch)
+
+    assert server._maybe_schedule_auto_continue("sid", _session(), "session-key") is None
+
+    assert read_turn_marker(goal_home, "session-key") is None
+    assert not emits
+
+
 # ── End to end: continuation runs a real turn and clears the marker ────
 
 

@@ -240,6 +240,14 @@ A continuation prompt is not a reply to the message that set the goal, so on pla
 
 Goal state lives in the session store's `state_meta` keyed by `goal:<session_id>`. That means `/resume` picks up right where you left off — set a goal, close your laptop, come back tomorrow, `/resume`, and the goal is still standing exactly as you left it (active, paused, or done).
 
+### After a crash or app restart
+
+When you reopen a Desktop session after the process running a goal dies, Hermes normally retries the interrupted turn within `desktop.auto_continue.freshness_minutes` (15 by default).
+
+If the turn is too old, auto-continue is disabled, or the retry limit (`desktop.auto_continue.max_attempts`) is reached, Hermes pauses the active goal with the reason `interrupted: …`. The Desktop card shows **Interrupted**. Click **Resume goal**, use `/goal resume`, or send a new message in that Desktop session. The agent continues from saved progress without replaying the interrupted turn. It keeps the completion contract, subgoals, quality gates and turns already spent. Resuming resets the counter only if no turns remain or you specify a new budget.
+
+This recovery does not change a goal already paused, waiting on you, or waiting on a live process or timer. A goal judged unachievable still requires `/goal resume` or a replacement goal.
+
 ### Prompt cache
 
 The continuation prompt is a plain user-role message appended to history. It does **not** mutate the system prompt, swap toolsets, or touch the conversation in any way that invalidates Hermes' prompt cache. Running a 20-turn goal costs the same cache-wise as 20 turns of normal conversation.

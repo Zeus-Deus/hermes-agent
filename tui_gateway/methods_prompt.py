@@ -730,6 +730,8 @@ def _run_after_agent_ready(
                 if session.get("_turn_cancel_requested")
                 else "Session no longer running before the agent was ready")})
             return
+    if display_kind is None and turn_author is None and hosted_terminal_callback is None:
+        _resume_interrupted_goal(sid, session)
     _run_prompt_submit(
         rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
         image_paths=hosted_images, terminal_callback=hosted_terminal_callback, turn_author=turn_author,
@@ -998,6 +1000,8 @@ def _(rid, params: dict) -> dict:
         except Exception:
             logger.debug("finalized-session reopen before isolated dispatch failed for %s",
                          sid, exc_info=True)
+        if display_kind is None and turn_author is None:
+            _resume_interrupted_goal(sid, session)
         isolated_response = _submit_prompt_to_compute_host(
             rid, sid, session, text, display_kind=display_kind, display_metadata=display_metadata,
             **({"goal_reply": ""} if turn_author or internal_hosted_submit else {}))
