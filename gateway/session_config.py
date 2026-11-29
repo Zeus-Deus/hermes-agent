@@ -234,5 +234,6 @@ async def model_options(connection, ref, params):
         from hermes_cli.inventory import build_model_options_payload, session_picker_context
         with _profile_runtime_scope(Path(connection.authority.profile_id)):
             ctx = session_picker_context(agent, policy=policy, session_requested=bool(ref.session_id))
-            return build_model_options_payload(ctx, **{k: params[k] for k in flags & params.keys()})
+            # The chat model menu: the one surface that offers Daybreak on an opted-in relay.
+            return build_model_options_payload(ctx, relay_daybreak=True, **{k: params[k] for k in flags & params.keys()})
     return await asyncio.to_thread(discover)
