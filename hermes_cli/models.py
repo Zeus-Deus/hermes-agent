@@ -1232,12 +1232,15 @@ def _is_anthropic_fast_model(model_id: Optional[str]) -> bool:
 
 def _fast_mode_route_supported(
     model_id: Optional[str], provider: Optional[str], base_url: Optional[str], tier: Optional[str] = None) -> bool:
-    """Only the first-party endpoint that bills for fast mode may receive its params."""
+    """Only the first-party endpoint that bills for fast mode may receive its params, or a custom
+    endpoint whose config entry opts in with ``capabilities: {fast_mode: true}`` (a proxy that forwards them)."""
     from urllib.parse import urlparse
 
     from agent.model_metadata import is_grok_46_family
+    from hermes_cli.config_providers import custom_provider_fast_mode_opt_in
 
-    if _is_anthropic_fast_model(model_id):
+    route_url, speed_param = base_url, _is_anthropic_fast_model(model_id)
+    if speed_param:
         allowed = {"anthropic": "api.anthropic.com"}
     elif is_grok_46_family(str(model_id or "")):
         allowed = {"xai": "api.x.ai"}
@@ -1245,10 +1248,10 @@ def _fast_mode_route_supported(
         from hermes_cli.models_fast_regions import openai_tier_route
         provider, base_url = openai_tier_route(model_id, provider, base_url, tier)
         allowed = {"openai": "api.openai.com", "openai-api": "api.openai.com", "openai-codex": "chatgpt.com"}
-    if provider and normalize_provider(provider) not in allowed:
-        return False
     host = (urlparse(str(base_url or "")).hostname or "").lower()
-    return not host or host in allowed.values()
+    if (not provider or normalize_provider(provider) in allowed) and (not host or host in allowed.values()):
+        return True
+    return custom_provider_fast_mode_opt_in(provider, route_url, speed_param=speed_param)
 
 
 def model_supports_ultrafast(model_id: Optional[str]) -> bool:
