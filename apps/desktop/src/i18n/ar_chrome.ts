@@ -356,6 +356,7 @@ export const arChrome = {
       needsInput: 'تحتاج إدخالا',
       waitingForAnswer: 'بانتظار إجابة',
       backgroundRunning: 'تعمل في الخلفية',
+      activity: 'المراقبة',
       draftSession: 'مسودة — لم تُرسل بعد',
       statusWorking: 'قيد العمل',
       statusNeedsYou: 'بانتظارك',

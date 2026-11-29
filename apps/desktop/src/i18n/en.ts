@@ -3520,6 +3520,7 @@ export const en: Translations = {
       waitingForAnswer: 'Waiting for your answer',
       finishedUnread: 'Finished — unread',
       backgroundRunning: 'Background task running',
+      activity: 'Monitoring',
       draftSession: 'Draft — nothing sent yet',
       statusWorking: 'Working',
       statusNeedsYou: 'Needs you',

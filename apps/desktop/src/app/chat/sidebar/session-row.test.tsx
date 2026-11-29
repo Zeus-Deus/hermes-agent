@@ -8,13 +8,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as ProfileTagModule from '@/app/chat/profile-tag'
 import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
+import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as ChatRuntime from '@/lib/chat-runtime'
 import { SESSION_ROW_AREAS, type SessionRowSlotProps } from '@/lib/session-row-slots'
 import type * as Time from '@/lib/time'
-import type * as ComposerStatusStore from '@/store/composer-status'
-import { $sidebarRowMeta } from '@/store/layout'
+import { $backgroundStatusBySession } from '@/store/composer-status'
+import { $sidebarRowMeta, resetSidebarView } from '@/store/layout'
 import { $pullRequestsByBranch, branchPrKey } from '@/store/pull-requests'
 import type * as SessionStore from '@/store/session'
+import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import type * as SessionStatesStore from '@/store/session-states'
 import type * as WindowsStore from '@/store/windows'
 
@@ -96,11 +98,6 @@ vi.mock('@/lib/time', async importOriginal => {
 // upstream (as happened twice already: $stalledSessionIds, then $sessions).
 // Overriding only the named atoms we actually control keeps this test
 // resilient to that drift.
-vi.mock('@/store/composer-status', async importOriginal => {
-  const actual = await importOriginal<typeof ComposerStatusStore>()
-
-  return { ...actual, $backgroundRunningSessionIds: atom<string[]>([]) }
-})
 vi.mock('@/store/session', async importOriginal => {
   const actual = await importOriginal<typeof SessionStore>()
 
@@ -178,6 +175,82 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
       unread={false}
     />
   )
+
+describe('session row activity integration', () => {
+  afterEach(() => {
+    clearAllSessionStates()
+    $backgroundStatusBySession.set({})
+    resetSidebarView()
+    $pullRequestsByBranch.set({})
+    vi.unstubAllGlobals()
+  })
+
+  it.each([false, true])('preserves the PR link and menu beside activity (age=%s)', showAge => {
+    const openExternal = vi.fn()
+    vi.stubGlobal('hermesDesktop', { openExternal })
+    publishSessionState('runtime', createClientSessionState('s1'))
+    $backgroundStatusBySession.set({
+      runtime: [
+        { id: 'watch', type: 'background', state: 'running', title: '# Watching CI', awaitingNotification: true }
+      ]
+    })
+
+    const pr = {
+      branch: 'feature',
+      draft: false,
+      number: 42,
+      state: 'open',
+      title: 'Sidebar change',
+      url: 'https://example.com/pull/42'
+    }
+
+    $pullRequestsByBranch.set({ [branchPrKey('/repo', 'feature')]: pr })
+    $sidebarRowMeta.set(showAge ? ['activity', 'pr', 'updated'] : ['activity', 'pr'])
+    renderRow(makeSession({ title: 'Improve sidebar', git_repo_root: '/repo', git_branch: 'feature' }))
+    const icon = screen.getByRole('img', { name: 'Watching CI' })
+    const link = screen.getByRole('button', { name: 'Open pull request #42' })
+    expect(icon.closest('[data-row-actions]')).toBe(link.closest('[data-row-actions]'))
+    expect(screen.getByRole('button', { name: 'Session actions' })).toBeTruthy()
+    expect(Boolean(screen.queryByText('5m'))).toBe(showAge)
+    noop.mockClear()
+    fireEvent.click(link)
+    expect(openExternal).toHaveBeenCalledWith(pr.url)
+    expect(noop).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('keeps activity in the trailing actions, not the title stack (card=%s)', card => {
+    publishSessionState('runtime', createClientSessionState('s1'))
+    $backgroundStatusBySession.set({
+      runtime: [
+        { id: 'watch', type: 'background', state: 'running', title: '# Watching CI', awaitingNotification: true }
+      ]
+    })
+    $sidebarRowMeta.set(['activity'])
+    renderRow(makeSession({ title: 'Improve sidebar' }), { card })
+    const activity = screen.getByRole('img', { name: 'Watching CI' })
+    expect(activity.closest('[data-row-actions]')).toBeTruthy()
+
+    if (!card) {
+      expect(activity.closest('button')).toBeNull()
+    }
+
+    expect(activity.textContent).toBe('')
+    expect(screen.queryByText('Watching CI')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Session actions' })).toBeTruthy()
+  })
+
+  it('keeps archived rows quiet even if their runtime still has cached work', () => {
+    publishSessionState('runtime', createClientSessionState('s1'))
+    $backgroundStatusBySession.set({
+      runtime: [
+        { id: 'watch', type: 'background', state: 'running', title: '# Watching CI', awaitingNotification: true }
+      ]
+    })
+    $sidebarRowMeta.set(['activity'])
+    renderRow(makeSession({ title: 'Archived', archived: true }))
+    expect(screen.queryByRole('img', { name: 'Watching CI' })).toBeNull()
+  })
+})
 
 describe('SidebarSessionRow', () => {
   afterEach(() => {
