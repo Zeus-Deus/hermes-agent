@@ -43,6 +43,7 @@ import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
+import { CodingWorkspaceSetting } from './coding-workspace-setting'
 import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
@@ -168,6 +169,7 @@ function useConfigSectionVisibility({
     showModelSettings: activeSectionId === 'model' && includesSubpage('main', 'auxiliary', 'moa'),
     showDesktopSettings: !hasOwner && activeSectionId === 'advanced' && includesSubpage('desktop'),
     showAttachments: !hasOwner && activeSectionId === 'chat' && includesSubpage('attachments'),
+    showCodingWorkspace: !hasOwner && activeSectionId === 'workspace' && includesSubpage('projects'),
     portalSafety,
     // Global Settings only. Classic's Privacy subpage carries the usage-stats switch; the redesign
     // draws Safety as one page, which carries it whatever subpage a link names.
@@ -761,8 +763,14 @@ function ConfigSettingsInner({
       : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
   )
 
-  const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
-    useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
+  const {
+    showModelSettings,
+    showDesktopSettings,
+    showAttachments,
+    showCodingWorkspace,
+    portalSafety,
+    showSharedMetrics
+  } = useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
 
   // Deep-link target from the command palette (?field=<key>): the row can be
   // inside a folded disclosure, on another sub-page the route is switching to,
@@ -1046,6 +1054,12 @@ function ConfigSettingsInner({
       {showAttachments ? (
         <SettingsCard>
           <AttachmentSizeSetting />
+        </SettingsCard>
+      ) : null}
+      {/* Device-local too: the new-chat project/checkout pickers of the profile being edited. */}
+      {showCodingWorkspace ? (
+        <SettingsCard>
+          <CodingWorkspaceSetting />
         </SettingsCard>
       ) : null}
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they

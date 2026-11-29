@@ -1,3 +1,4 @@
+import { resetCodingWorkspaceDraft } from '@/store/coding-workspaces'
 import type { AgentProfileRoute } from '@/store/profile'
 import {
   setActiveSessionId,
@@ -100,6 +101,8 @@ export function publishCreatedSessionView(view: CreatedSessionView): void {
 
   setFreshDraftReady(false)
   setNewChatWorkspaceTarget(undefined)
+  // The choice is this chat's working directory now; the next draft starts clean.
+  resetCodingWorkspaceDraft()
   setActiveSessionId(created.session_id)
   setSelectedStoredSessionId(stored)
   setSessionStartedAt(runtimeStartedAt)

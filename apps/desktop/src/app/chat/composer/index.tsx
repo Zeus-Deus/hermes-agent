@@ -13,6 +13,7 @@ import {
   useRef
 } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
@@ -42,6 +43,7 @@ import {
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
 import { useReplyPaused } from '@/store/paused-replies'
 import { sessionBlockingPrompt } from '@/store/prompts'
@@ -58,6 +60,7 @@ import { type ChatConnectionStatus, composerConnectionUnusable } from '../connec
 import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
+import { CodingWorkspaceControls } from './coding-workspace-controls'
 import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
@@ -143,6 +146,7 @@ import {
   resolveExactLinkPaste,
   selectionLinkLabel
 } from './url-refs'
+import { useCodingWorkspace } from './use-coding-workspace'
 import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 
 
@@ -560,6 +564,15 @@ export const ChatBar = memo(function ChatBar({
 
   const onboardingSolo = useStore($chatOnboardingSolo)
   const chatOnboardingSolo = !setupGuide && onboardingSolo
+  // The main pane's new-chat draft can choose its project and checkout here. A
+  // tile always has a session already, and so does every opened chat. The
+  // pickers stand in the coding row's place, so they follow that row's gates.
+  const showsAdvancedChrome = useStore($showsAdvancedChrome)
+  const codingRowShown = !guidedChat && showsAdvancedChrome
+  const storedSessionId = useStore(useSessionView().$storedId)
+  const codingWorkspace = useCodingWorkspace(scope.target === 'main' && !sessionId && !storedSessionId)
+  const workspacePickerOffered = codingRowShown && codingWorkspace.available
+  const workspacePickerShown = codingRowShown && codingWorkspace.visible
 
   const composerTourMarker = useTourMarker('composer')
 
@@ -1554,6 +1567,7 @@ export const ChatBar = memo(function ChatBar({
       onPickFiles={onPickFiles}
       onPickFolders={onPickFolders}
       onPickImages={onPickImages}
+      onWorkInProject={workspacePickerOffered && !workspacePickerShown ? codingWorkspace.enable : undefined}
       sessionKey={activeQueueSessionKey}
       state={state}
     />
@@ -1844,15 +1858,26 @@ export const ChatBar = memo(function ChatBar({
                 ref={composerSurfaceRef}
               >
                 <ComposerSurfaceBacking guidedChat={guidedChat} />
-                <ComposerCodingStatus
-                  clearDraft={clearDraft}
-                  collapsed={statusDrawerCollapsed}
-                  cwd={cwd}
-                  draftRef={draftRef}
-                  guidedChat={guidedChat}
-                  id={codingDrawerId}
-                  sessionId={sessionId}
-                />
+                {/* A new-chat draft that chooses its workspace shows the pickers
+                    in the coding row's place; the row returns once the chat exists. */}
+                {workspacePickerShown ? (
+                  <CodingWorkspaceControls
+                    defaultCheckout={codingWorkspace.defaultCheckout}
+                    draft={codingWorkspace.draft}
+                    onSelectFolder={path => void codingWorkspace.selectFolder(path)}
+                    targetPath={codingWorkspace.targetPath}
+                  />
+                ) : (
+                  <ComposerCodingStatus
+                    clearDraft={clearDraft}
+                    collapsed={statusDrawerCollapsed}
+                    cwd={cwd}
+                    draftRef={draftRef}
+                    guidedChat={guidedChat}
+                    id={codingDrawerId}
+                    sessionId={sessionId}
+                  />
+                )}
                 <div
                   className="relative z-1 flex min-h-0 w-full flex-col gap-(--composer-row-gap) overflow-hidden rounded-[inherit] px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) transition-opacity duration-200 ease-out"
                   data-slot="composer-fade"

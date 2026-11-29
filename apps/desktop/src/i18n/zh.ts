@@ -111,6 +111,28 @@ export const zhOverrides = {
     continue: '在 Hermes 中继续',
     importError: '无法导入此对话。'
   },
+  codingWorkspace: {
+    project: '项目',
+    workIn: '工作位置',
+    noProject: '无项目',
+    newWorktree: '新建工作树',
+    existingWorktree: '现有工作树',
+    currentCheckout: '当前检出',
+    projectFolder: '项目文件夹',
+    searchProjects: '搜索项目',
+    noProjects: '没有匹配的项目',
+    browse: '浏览…',
+    base: '基于分支',
+    detached: '分离的 HEAD',
+    dirtyNotCopied: '未提交的源更改不会复制到新工作树。',
+    shared: '此检出可能与其他对话共享。更改不隔离。',
+    preparing: '正在准备工作区',
+    workInProject: '在项目中工作…',
+    selectCheckout: '选择检出',
+    folderFailed: '无法将此文件夹用作项目',
+    showControls: '显示编程控件',
+    showControlsDescription: '在此配置的新对话输入框上方显示项目和工作位置。现有对话和侧栏偏好不变。'
+  },
   common: {
     apply: '应用',
     back: '返回',

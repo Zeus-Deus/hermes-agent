@@ -808,6 +808,10 @@ export const enRedesign: RedesignOverlay = {
     browseAllSessions: 'Browse all chats…',
     sessionControls: 'Chat controls'
   },
+  codingWorkspace: {
+    showControlsDescription:
+      'Show Project and Work in above the input for new chats with this agent. Existing chats and sidebar preferences stay unchanged.'
+  },
   statusStack: {
     coding: {
       agentShip: 'Ask the agent to open PR'
