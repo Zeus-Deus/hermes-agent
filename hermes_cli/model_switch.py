@@ -1466,10 +1466,19 @@ def _creds_for_switched_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         user_pdef = (resolve_user_provider(explicit_norm, st.user_providers)
                      or resolve_user_provider(st.target_provider, st.user_providers))
     if user_pdef is not None and user_pdef.base_url:
-        entry_name = explicit_norm if st.user_providers.get(explicit_norm) else st.target_provider
+        from hermes_cli import runtime_provider
+        from hermes_cli.runtime_provider_custom import _entry_credential, persisted_provider_id
+        entry_name = user_pdef.id
         ucfg = st.user_providers.get(entry_name) or {}
-        # Key reads go through the per-profile secret scope (multiplexed gateway).
-        ukey = _entry_configured_key(ucfg, _scoped_key_env)
+        # Same identity rule as the persisted switch: the entry keeps its plain name, and only a
+        # built-in name it shadows becomes its ``custom:<key>`` identity, so the runtime below
+        # resolves the entry (and its command) instead of the built-in.
+        st.target_provider = persisted_provider_id(st.target_provider, st.user_providers)
+        st.provider_label = user_pdef.name
+        # Commands stay lazy and first; static references keep the picker's scoped .env reads
+        # (per-profile secret scope on a multiplexed gateway).
+        ukey = (_entry_credential(runtime_provider, ucfg, user_pdef.name) if _clean(ucfg.get("key_cmd"))
+                else _entry_configured_key(ucfg, _scoped_key_env))
         try:
             st.resolve_runtime(
                 requested=st.target_provider, explicit_api_key=ukey or None, explicit_base_url=user_pdef.base_url)
