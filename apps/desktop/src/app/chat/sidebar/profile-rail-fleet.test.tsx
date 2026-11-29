@@ -563,6 +563,25 @@ describe('ProfileRail fleet mode', () => {
     ).toBeTruthy()
   })
 
+  it.each([
+    { id: 'local', error: 'connect-on-demand', marked: false },
+    { id: 'local', error: 'connection refused', marked: true },
+    { id: 'gateway-b', error: 'connect-on-demand', marked: true }
+  ])('renders the $id unreachable marker as $marked for $error', async ({ id, error, marked }) => {
+    armFleet()
+    getAgentRoster.mockResolvedValue({
+      agents: roster.agents.filter(agent => agent.connectionId !== id),
+      sources: roster.sources.map(source =>
+        source.connectionId === id ? { ...source, reachable: false, error } : source
+      )
+    })
+    const container = await renderFleet()
+    const divider = container.querySelector(`[data-slot="profile-rail-divider"][data-connection-id="${id}"]`)
+
+    expect(divider).not.toBeNull()
+    expect(Boolean(divider?.querySelector('[data-slot="profile-rail-unreachable"]'))).toBe(marked)
+  })
+
   it('re-homes onto the exact (gateway, profile) when an at-rest square is clicked', async () => {
     armFleet()
     await renderFleet()

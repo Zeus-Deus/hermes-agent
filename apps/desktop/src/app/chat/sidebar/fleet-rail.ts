@@ -111,7 +111,12 @@ export function buildRestGroups({
       connectionId: connection.id,
       kind: connection.kind,
       label: connection.label,
-      reachable: machineReachable(connection.id, roster, rowFacts?.(connection.id)),
+      // A deferred local probe says nothing about reachability. A real socket or dial failure still wins.
+      reachable: machineReachable(
+        connection.id,
+        connection.kind === 'local' && source?.error === 'connect-on-demand' ? null : roster,
+        rowFacts?.(connection.id)
+      ),
       ...(source?.error && source.error !== 'connect-on-demand' ? { error: source.error } : {}),
       ...(source?.needsSignIn ? { needsSignIn: true } : {}),
       defaultAgent: toAgent(DEFAULT_PROFILE, defaultRow?.handle),
