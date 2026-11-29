@@ -5060,7 +5060,11 @@ export const frOverrides = {
       off: 'Désactivé',
       offDescription: "Exécuter sans invites d'approbation",
       unread: 'Inconnu',
-      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu."
+      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu.",
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `Mode d’approbation : ${mode} · YOLO activé pour cette conversation`,
+      sessionYoloRow: 'YOLO pour cette conversation',
+      sessionYoloDescription: 'Ignorer les demandes d’approbation uniquement dans cette conversation'
     },
     statusbar: {
       unknown: 'inconnu',

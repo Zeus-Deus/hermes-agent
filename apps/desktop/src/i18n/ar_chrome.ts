@@ -511,7 +511,11 @@ export const arChrome = {
       perProfile: 'حسب الملف الشخصي',
       perProfileDescription: 'يُضبط وضع الموافقة لكل ملف شخصي على حدة. افتح بوتًا أو ملفًا شخصيًا لتغيير وضعه.',
       unread: 'غير معروف',
-      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.'
+      unreadDescription: 'هذا الوكيل غير متصل الآن، لذا لا يمكن قراءة وضع الموافقة الخاص به بعد.',
+      sessionYolo: 'YOLO',
+      sessionYoloAriaLabel: mode => `وضع الموافقة: ${mode} · YOLO مفعّل لهذه المحادثة`,
+      sessionYoloRow: 'YOLO لهذه المحادثة',
+      sessionYoloDescription: 'تجاوز طلبات الموافقة في هذه المحادثة فقط'
     },
     statusbar: {
       unknown: 'غير معروف',

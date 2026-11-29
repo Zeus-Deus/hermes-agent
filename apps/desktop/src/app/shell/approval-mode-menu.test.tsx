@@ -14,6 +14,7 @@ import { $approvalModes } from '@/store/approval-mode'
 import type * as Gateway from '@/store/gateway'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { providePortalPresentation } from '@/store/shell-presentation'
+import { $statusbarHiddenIds, STATUSBAR_HIDDEN_BY_DEFAULT } from '@/store/statusbar-prefs'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { useApprovalModeStatusbarItem } from './approval-mode-menu'
@@ -21,11 +22,11 @@ import { useApprovalModeStatusbarItem } from './approval-mode-menu'
 type Requester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
 // The chip dials its owner's gateway itself; each harness render names the requester that answers.
-const gatewayAnswer = vi.hoisted(() => ({ current: null as null | Requester }))
+const gatewayAnswer = vi.hoisted(() => ({ current: null as null | Requester, open: true }))
 
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof Gateway>()),
-  gatewayRouteState: () => ({ gateway: {}, key: 'local', open: true }),
+  gatewayRouteState: () => ({ gateway: gatewayAnswer.open ? {} : null, key: 'local', open: gatewayAnswer.open }),
   requestGatewayForAgent: (
     _connectionId: null | string,
     _profile: string,
@@ -41,29 +42,131 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup()
+  gatewayAnswer.open = true
   $approvalModes.set({})
+  $statusbarHiddenIds.set([...STATUSBAR_HIDDEN_BY_DEFAULT])
 })
 
 function Harness({
   gatewayState = 'open',
   profile = 'default',
-  requestGateway
+  requestGateway,
+  sessionYolo
 }: {
   gatewayState?: string
   profile?: string
   requestGateway: Requester
+  sessionYolo?: { active: boolean; onToggle: (enabled: boolean) => void }
 }) {
   gatewayAnswer.current = requestGateway
-  const item = useApprovalModeStatusbarItem({ connectionId: 'local', profile }, gatewayState)
+  const item = useApprovalModeStatusbarItem({ connectionId: 'local', profile }, gatewayState, undefined, sessionYolo)
 
+  // The bar spreads this item with a `toggleLabel` (use-statusbar-items), which
+  // is what makes it hideable via the context menu — mirror that shape.
   return (
     <MemoryRouter>
-      <StatusbarControls items={[item]} />
+      <StatusbarControls items={[{ ...item, toggleLabel: 'Approval mode' }]} />
     </MemoryRouter>
   )
 }
 
 describe('approval mode statusbar item', () => {
+  it('lights the zap and says YOLO when the session bypass is on but the profile mode is not off', async () => {
+    $statusbarHiddenIds.set([])
+    const requestGateway = vi.fn(async () => ({ value: 'smart' }))
+    const onToggle = vi.fn()
+    const { rerender } = render(<Harness requestGateway={requestGateway} sessionYolo={{ active: false, onToggle }} />)
+
+    const before = await screen.findByRole('button', { name: /smart/i })
+    expect(before.textContent).not.toMatch(/yolo/i)
+
+    rerender(<Harness requestGateway={requestGateway} sessionYolo={{ active: true, onToggle }} />)
+
+    const trigger = screen.getByRole('button', { name: /yolo/i })
+    expect(trigger.textContent).not.toMatch(/smart/i)
+    expect(trigger.className).toContain('bg-(--chrome-action-hover)')
+    expect(trigger.className).toContain('approval-mode-off')
+
+    fireEvent.pointerDown(trigger, { button: 0 })
+    const row = await screen.findByRole('menuitemcheckbox', { name: /yolo for this chat/i })
+    expect(row.getAttribute('aria-checked')).toBe('true')
+    expect(row.getAttribute('aria-disabled')).not.toBe('true')
+
+    fireEvent.click(row)
+    expect(onToggle).toHaveBeenCalledWith(false)
+  })
+
+  it('shows only the profile mode when it is off: no session row, even if the chat reports yolo', async () => {
+    $statusbarHiddenIds.set([])
+    const requestGateway = vi.fn(async () => ({ value: 'off' }))
+    render(<Harness requestGateway={requestGateway} sessionYolo={{ active: true, onToggle: vi.fn() }} />)
+
+    const trigger = await screen.findByRole('button', { name: /^off$/i })
+    expect(trigger.textContent).not.toMatch(/yolo/i)
+
+    fireEvent.pointerDown(trigger, { button: 0 })
+    await screen.findByRole('menuitemradio', { name: /manual/i })
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+  })
+
+  it('leaves a pill the user hid hidden while the profile mode is off', async () => {
+    $statusbarHiddenIds.set(['approval-mode'])
+    const requestGateway = vi.fn(async () => ({ value: 'off' }))
+    render(<Harness requestGateway={requestGateway} sessionYolo={{ active: true, onToggle: vi.fn() }} />)
+
+    await waitFor(() => expect(requestGateway).toHaveBeenCalled())
+    await waitFor(() => expect($approvalModes.get()['local::default']).toBe('off'))
+    expect(screen.queryByRole('button', { name: /off|yolo/i })).toBeNull()
+  })
+
+  it('renders no session row when the surface has no session yolo control', async () => {
+    $statusbarHiddenIds.set([])
+    render(<Harness requestGateway={vi.fn(async () => ({ value: 'smart' }))} />)
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: /smart/i }), { button: 0 })
+    await screen.findByRole('menuitemradio', { name: /manual/i })
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+  })
+
+  it('does not replace Unknown or offer a bypass until the focused owner has been read', async () => {
+    $approvalModes.set({ 'other::default': 'smart' })
+    const requestGateway = vi.fn(() => new Promise<never>(() => undefined))
+    render(<Harness requestGateway={requestGateway} sessionYolo={{ active: true, onToggle: vi.fn() }} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^unknown$/i }), { button: 0 })
+    await screen.findByRole('menuitemradio', { name: /manual/i })
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+  })
+
+  it('drops the session bypass when the owner disconnects, even with its mode cached', async () => {
+    const requestGateway = vi.fn(async () => ({ value: 'manual' }))
+    const sessionYolo = { active: true, onToggle: vi.fn() }
+    const { rerender } = render(<Harness requestGateway={requestGateway} sessionYolo={sessionYolo} />)
+    await screen.findByRole('button', { name: /^yolo$/i })
+
+    gatewayAnswer.open = false
+    rerender(<Harness requestGateway={requestGateway} sessionYolo={sessionYolo} />)
+    fireEvent.pointerDown(screen.getByRole('button', { name: /^unknown$/i }), { button: 0 })
+    await screen.findByRole('menuitemradio', { name: /manual/i })
+    expect(screen.queryByRole('menuitemcheckbox')).toBeNull()
+  })
+
+  it('surfaces a user-hidden pill while a bypass is active, and hides it again after', async () => {
+    $statusbarHiddenIds.set(['approval-mode'])
+    const requestGateway = vi.fn(async () => ({ value: 'smart' }))
+    const onToggle = vi.fn()
+    const { rerender } = render(<Harness requestGateway={requestGateway} sessionYolo={{ active: false, onToggle }} />)
+
+    await waitFor(() => expect($approvalModes.get()['local::default']).toBe('smart'))
+    expect(screen.queryByRole('button', { name: /smart/i })).toBeNull()
+
+    rerender(<Harness requestGateway={requestGateway} sessionYolo={{ active: true, onToggle }} />)
+    expect(screen.getByRole('button', { name: /yolo/i })).toBeTruthy()
+
+    rerender(<Harness requestGateway={requestGateway} sessionYolo={{ active: false, onToggle }} />)
+    expect(screen.queryByRole('button', { name: /yolo|smart/i })).toBeNull()
+  })
+
   it('scopes the hint to workspaces that declare per-profile approvals without extra mode reads', async () => {
     const previousTree = $layoutTree.get()
     const previousGroup = $activeTreeGroup.get()
@@ -153,6 +256,7 @@ describe('approval mode statusbar item', () => {
   })
 
   it('writes the selected mode through the gateway and updates its shared trigger label', async () => {
+    $statusbarHiddenIds.set([])
     const requestGateway = vi.fn(async (_method, params) => ({ value: params?.value ?? 'smart' }))
     render(<Harness profile="work" requestGateway={requestGateway} />)
 

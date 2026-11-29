@@ -50,6 +50,8 @@ import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { resolveVersionStatus } from '@/lib/version-status'
+import { setSessionYolo } from '@/lib/yolo-session'
+import { approvalModeKey } from '@/store/approval-mode'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
 import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
@@ -71,7 +73,9 @@ import {
   $sessionStartedAt,
   $tileSessionFocusStartedAt,
   $turnStartedAt,
-  idsShareLineage
+  $yoloActive,
+  idsShareLineage,
+  setYoloActive
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedRuntimeId, $focusedSessionState, $sessionTiles, isSessionRemote } from '@/store/session-states'
@@ -229,6 +233,7 @@ export function useStatusbarItems({
   commandCenterOpen,
   extraLeftItems,
   extraRightItems,
+  freshDraftReady,
   gatewayState,
   inferenceStatus,
   openAgents,
@@ -333,6 +338,9 @@ export function useStatusbarItems({
   // bail-out key on its own.
   const focusedUsage = useStoreSelector($focusedSessionState, state => state?.usage ?? null)
   const focusedStateCwd = useStoreSelector($focusedSessionState, state => state?.cwd?.trim() || '')
+  const focusedYolo = useStoreSelector($focusedSessionState, state => state?.yolo)
+  const focusedOwner = useStoreSelector($focusedSessionState, state => state?.owner)
+  const primaryYolo = useStore($yoloActive)
 
   // Selection can lead the runtime handoff. Neither the workspace nor the
   // context meter should describe the previous chat during that gap.
@@ -373,6 +381,7 @@ export function useStatusbarItems({
       !focusedStateStoredId ||
       idsShareLineage(focusedStoredSessionId, focusedStateStoredId, sessions)
   )
+  const runtimeSharesFocusLineage = Boolean(focusedStoredSessionId && focusedStateStoredId && runtimeBelongsToFocus)
 
   const currentCwd = (
     (runtimeBelongsToFocus ? focusedStateCwd : '') ||
@@ -489,11 +498,39 @@ export function useStatusbarItems({
   const planUsed = planGauge ? Math.min(1, Math.max(0, planGauge.used_bp / 10_000)) : 0
   const tokensPerSecond = tokensPerSecondLabel(currentUsage)
 
+  // A pending switch can still carry the previous runtime. Never combine that
+  // chat's bypass with the new owner's mode, or arm the primary from a cold tile.
+  const approvalOwner = useFocusedApprovalOwner()
+
+  const ownerMatches =
+    !focusedOwner ||
+    (typeof focusedOwner === 'string'
+      ? focusedOwner === approvalOwner.profile || focusedOwner === approvalOwner.targetProfile
+      : approvalModeKey(focusedOwner) === approvalModeKey(approvalOwner))
+
+  const yoloTarget = activeSessionId
+    ? ownerMatches && (!focusedStoredSessionId || runtimeSharesFocusLineage)
+    : freshDraftReady && !focusedStoredSessionId
+
+  const sessionYolo = yoloTarget
+    ? {
+        active: primaryFocused ? primaryYolo : focusedYolo === true,
+        onToggle: async (enabled: boolean) => {
+          if (activeSessionId) {
+            await setSessionYolo(requestGateway, activeSessionId, enabled)
+          } else {
+            // As with /yolo, session creation applies the draft flag on first send.
+            setYoloActive(enabled)
+          }
+        }
+      }
+    : undefined
+
   // The active socket is part of the route: `default` on Box and `default` on
   // This device share a name, so the profile alone would not re-read the mode.
   const activeSocket = useStore($gateway)
 
-  const approvalModeItem = useApprovalModeStatusbarItem(useFocusedApprovalOwner(), gatewayState, activeSocket)
+  const approvalModeItem = useApprovalModeStatusbarItem(approvalOwner, gatewayState, activeSocket, sessionYolo)
 
   const systemResourcesItem = useSystemResourcesStatusbarItem()
   const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until)
