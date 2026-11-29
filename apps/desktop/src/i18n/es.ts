@@ -4050,6 +4050,7 @@ export const esOverrides = {
       waitingForAnswer: 'Esperando tu respuesta',
       finishedUnread: 'Finalizada — sin leer',
       backgroundRunning: 'Tarea en segundo plano en ejecución',
+      activity: 'Supervisión',
       draftSession: 'Borrador — aún no se ha enviado nada',
       statusWorking: 'Trabajando',
       statusNeedsYou: 'Te necesita',

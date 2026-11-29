@@ -246,6 +246,7 @@ export const zhHantChrome = {
       waitingForAnswer: '等待您的回答',
       finishedUnread: '已完成 — 未讀',
       backgroundRunning: '背景任務執行中',
+      activity: '監控中',
       draftSession: '草稿 — 尚未傳送',
       statusWorking: '處理中',
       statusNeedsYou: '需要你',

@@ -186,6 +186,7 @@ export function SidebarFilterMenu({ className }: { className?: string }) {
   ]
 
   const ROW_META: Option<SidebarRowMeta>[] = [
+    { icon: 'pulse', id: 'activity', label: t.sidebar.row.activity },
     { icon: 'clock', id: 'updated', label: f.updated },
     { icon: 'comment', id: 'preview', label: f.preview },
     { icon: 'symbol-numeric', id: 'tokens', label: f.tokens },
