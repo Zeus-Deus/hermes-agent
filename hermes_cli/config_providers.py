@@ -561,6 +561,62 @@ def get_custom_provider_session_affinity_header(
     return ""
 
 
+# Hosts whose fast-mode rules are their own (model, region, account): no custom entry reopens them.
+_FIRST_PARTY_FAST_HOSTS = frozenset({"api.openai.com", "chatgpt.com", "api.anthropic.com", "api.x.ai"})
+
+
+def custom_provider_fast_mode_opt_in(
+    provider: Any, base_url: Any, *, speed_param: bool = False,
+    config: Optional[dict[str, Any]] = None) -> bool:
+    """Whether the custom endpoint a route uses declares ``capabilities: {fast_mode: true}``.
+
+    Fast-mode params otherwise reach only the first-party endpoint that bills for them; the flag is
+    the user's statement that a proxy forwards them. Off by default and a YAML boolean only: any
+    other value is no opt-in. Keyed on the endpoint URL, never on a provider label: every enabled
+    entry declaring that URL must opt in (deduplication skipped, so an alias cannot hide one). With
+    no URL, a named provider stands for the URL the runtime routes it to (credential-free lookup).
+
+    ``speed_param`` asks for Anthropic's ``speed`` field, which only a Messages endpoint accepts,
+    so the entries must declare ``anthropic_messages``; ``service_tier`` needs entries that do not
+    declare a non-OpenAI transport. A config that cannot be read is no opt-in.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+        from utils import base_url_hostname
+        if config is None:
+            config = load_config_readonly()
+        legacy, providers = config.get("custom_providers"), config.get("providers")
+        raw_entries = [(raw, "") for raw in (legacy if isinstance(legacy, list) else []) if isinstance(raw, dict)]
+        raw_entries += [
+            ({**raw, "base_url": _entry_url(raw)} if _entry_url(raw) else raw, coerce_provider_id(key))
+            for key, raw in (providers.items() if isinstance(providers, dict) else ())
+            if isinstance(raw, dict) and is_provider_enabled(raw)]
+
+        def _opted_in(entry: dict[str, Any]) -> bool:
+            capabilities = entry.get("capabilities")
+            return isinstance(capabilities, dict) and capabilities.get("fast_mode") is True
+
+        if not any(_opted_in(raw) for raw, _ in raw_entries):
+            return False
+        name = coerce_provider_id(provider).lower()
+        if not base_url and name not in ("", "auto", "custom"):
+            base_url = (_get_named_custom_provider(name, config=config, resolve_credentials=False) or {}).get("base_url")
+        target = normalize_route_base_url(base_url)
+        host = base_url_hostname(str(base_url or ""))
+        if not target or host in _FIRST_PARTY_FAST_HOSTS or host.endswith(".api.openai.com"):
+            return False
+        entries = [e for e in (_normalize_custom_provider_entry(raw, provider_key=key) for raw, key in raw_entries)
+                   if e and normalize_route_base_url(e["base_url"]) == target]
+        if not entries or not all(_opted_in(e) for e in entries):
+            return False
+        modes = {str(e.get("api_mode") or "").lower() for e in entries}
+        return modes == {"anthropic_messages"} if speed_param else modes <= {"", "chat_completions", "codex_responses"}
+    except Exception:
+        logger.debug("custom endpoint fast-mode opt-in lookup failed", exc_info=True)
+        return False
+
+
 def get_custom_provider_context_length(
     model: str,
     base_url: str,
