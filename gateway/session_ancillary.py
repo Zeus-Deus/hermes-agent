@@ -829,4 +829,8 @@ def process_snapshot(authority, ref, agent, records, lineage):
                  # The classic CLI dock's elapsed / exit-age / verdict and its 32k tail view.
                  'started_epoch': p.started_at, 'exited_at': p.exited_at or None,
                  'completion_reason': p.completion_reason if p.exited else None,
-                 'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:]} for p in _owned_locked(registry, keys, owners)]
+                 'output_tail': p.output_buffer[-_PROCESS_TAIL_CHARS:],
+                 # ``ProcessEntry.watch_patterns``, present only when set (as ``list_sessions`` rows):
+                 # the classic CLI footer draws these as monitors.
+                 **({'watch_patterns': list(p.watch_patterns)} if p.watch_patterns else {})}
+                for p in _owned_locked(registry, keys, owners)]
