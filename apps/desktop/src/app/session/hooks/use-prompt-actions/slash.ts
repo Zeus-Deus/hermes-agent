@@ -88,6 +88,7 @@ import { queueKickoffIfSessionBusy } from './queue-if-busy'
 import { resolveTargetSessionId } from './resolve-target-session'
 import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { createSlashMessage, type SlashAttachmentSync } from './slash-message'
+import { runSlashSequence } from './slash-sequence'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { stopInterruptParams } from './stop-turn'
 import { captureSubmissionDestination } from './submission-destination'
@@ -177,6 +178,8 @@ interface SlashCommandDeps {
   copy: Translations['desktop']
   createBackendSessionForSend: CreateBackendSessionForSend
   getRoutedStoredSessionId: () => null | string
+  /** Optional only for harnesses that never navigate; `/new` waits on it before a sequenced command. */
+  getRouteToken?: () => string
   getRuntimeIdForStoredSession: (storedSessionId: string) => null | string
   handleSkinCommand: (arg: string) => string
   handoffSession: (
@@ -226,6 +229,8 @@ function dispatchDisplayText(dispatch: CommandDispatch, message: string): string
 
 export interface SlashCommandOptions extends SubmitTextOptions {
   recordInput?: boolean
+  /** Segments already split by an earlier invocation that re-homed them (see runSlashSequence). */
+  remainingSequence?: string[]
   typed?: boolean
   // onAttachmentsUnconsumed (SubmitTextOptions): once per dispatch, only the unconsumed
   // attachments — never the command text — so a restore cannot re-run the command.
@@ -240,6 +245,7 @@ function forwardableOptions(options: SlashCommandOptions | undefined): SubmitTex
   const {
     onAttachmentsUnconsumed: _unconsumed,
     recordInput: _recordInput,
+    remainingSequence: _remainingSequence,
     submitSlashPrompt: _submitSlashPrompt,
     syncSlashAttachments: _syncSlashAttachments,
     typed: _typed,
@@ -334,6 +340,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     copy,
     createBackendSessionForSend,
     getRoutedStoredSessionId,
+    getRouteToken,
     getRuntimeIdForStoredSession,
     handleSkinCommand,
     handoffSession,
@@ -351,7 +358,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
   const compressInFlightRef = useRef(new Set<string>())
 
   return useCallback(
-    async (rawCommand: string, options?: SlashCommandOptions) => {
+    async function executeSlash(rawCommand: string, options?: SlashCommandOptions): Promise<boolean> {
       // A tile submits through its own pipeline (its scope, its runtime); the main chat uses ours.
       const submitPromptText = options?.submitSlashPrompt ?? ambientSubmitPromptText
       const { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent } =
@@ -871,6 +878,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
         // `/new <name>` titles the new chat, as in the CLI and TUI.
         new: async ({ arg }) => {
+          const routeBefore = getRouteToken?.()
           // `/new` typed in a chat starts the next chat with that chat's agent,
           // like the sidebar's New chat on a viewed chat; only an ownerless
           // composer (a blank draft) falls back to the generic default.
@@ -886,6 +894,16 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
 
           startFreshSessionDraft({ title: arg })
+
+          // createBackendSessionForSend aborts if navigation changes while its
+          // request is in flight. Wait until React publishes `/new` before a
+          // sequenced command starts that request; a fixed one-tick yield is
+          // insufficient under a loaded renderer.
+          if (getRouteToken) {
+            for (let attempt = 0; attempt < 20 && getRouteToken() === routeBefore; attempt += 1) {
+              await new Promise<void>(resolve => window.setTimeout(resolve, 0))
+            }
+          }
         },
         // Same target ladder as every other session command: a split tile's
         // `/branch` forks the tile's chat on the tile's machine and profile, not
@@ -1798,11 +1816,28 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       }
 
       // A throw propagates to the caller's error path untouched (no callback, so no double restore).
-      await runSlash(rawCommand, options?.sessionId ?? undefined, options?.recordInput ?? true)
+      const sequenced = await runSlashSequence({
+        activeSessionIdRef,
+        rawCommand,
+        rehome: (remainingSequence, sessionId) =>
+          executeSlash(remainingSequence.join(' '), {
+            recordInput: options?.recordInput,
+            remainingSequence,
+            sessionId,
+            typed: options?.typed
+          }),
+        // A line that carries files keeps its single-command meaning: each command of a
+        // sequence would otherwise take the same files, and a file could be sent twice.
+        remainingSequence: options?.remainingSequence ?? (invocationAttachments ? [rawCommand] : undefined),
+        requestGateway,
+        runSlash: (command, sessionHint) => runSlash(command, sessionHint, options?.recordInput ?? true),
+        catalogSessionId: initialRuntimeId ?? undefined,
+        sessionHint: options?.sessionId ?? undefined
+      })
 
       finish()
 
-      return submitted
+      return submitted && sequenced
     },
     [
       activeSessionIdRef,
@@ -1812,6 +1847,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       copy,
       createBackendSessionForSend,
       getRoutedStoredSessionId,
+      getRouteToken,
       getRuntimeIdForStoredSession,
       handleSkinCommand,
       handoffSession,
