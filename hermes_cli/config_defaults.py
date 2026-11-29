@@ -2601,6 +2601,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "freshness_minutes": 15,
             "max_attempts": 2,  # Crash-loop breaker: max automatic re-runs of one interrupted turn.
         },
+        # Subscription quota walls (Claude Pro/Max 5-hour + weekly, ChatGPT/Codex windows)
+        # come with a provider-reported reset time. When one kills a turn, wait for that
+        # window to reopen and finish the turn automatically instead of leaving a Retry
+        # button the user has to babysit. Only ever armed from a reset time the provider
+        # actually reported (error body/header, credential pool, or the provider's usage
+        # API) — never a guess, never for overload/billing/auth failures, and never for
+        # a turn that had already run a tool.
+        "quota_resume": {
+            "enabled": True,
+            # Max automatic resumes per session, so a mis-reported reset can't loop it.
+            "max_attempts": 2,
+        },
     },
 
     "nous": {

@@ -1329,6 +1329,9 @@ def _run_prompt_submit(
     if admitted is None:
         return False
     images, agent = admitted
+    # A new turn supersedes a pending usage-limit resume: the user is driving again. The resume's
+    # own dispatch clears it first, so it never cancels itself.
+    _clear_quota_resume(session)
     from gateway.warning_notifications import diagnostic_turn_muted
     from agent.notification_presentation import notification_config_snapshot
     with _session_profile_runtime_scope(session):
@@ -1389,6 +1392,10 @@ def _run_prompt_submit(
                 from tui_gateway.free_tier_task_done import note_task_done
                 note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
+            if status == "error":
+                # After the terminal frame, which stays as it was: a usage limit with a known reset
+                # may arm a resume of this turn (session_quota_resume).
+                _arm_quota_resume_after_turn(sid, session, st)
             goal_followup = _goal_followup_after_turn(
                 sid, session, st.result, status, raw,
                 user_message=goal_reply)
