@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from agent import command_token_source
 from hermes_cli.inventory import _apply_capabilities

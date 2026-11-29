@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from agent.fast_mode import effective_request_overrides
 from hermes_cli.models import resolve_fast_mode_overrides

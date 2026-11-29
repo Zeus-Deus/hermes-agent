@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-import yaml
+import hermes_yaml as yaml
 from openai import OpenAI
 
 from agent.fast_mode import effective_request_overrides
