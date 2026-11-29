@@ -1281,10 +1281,10 @@ export function newSessionInAgent(route: AgentProfileRoute): void {
   const captured = pinNewChatRoute(route)
   leaveForeignProjectScope(captured.profile, captured.connectionId)
   requestFreshSession()
-  // A foreground pick like a rail square: the newest one wins.
-  const signal = claimForegroundPick()
-
   // #81094: surface the failed dial instead of failing silently.
+  // A foreground pick like a rail square: the newest one wins, and a
+  // superseded dial stays quiet.
+  const signal = claimForegroundPick()
   void ensureGatewayAgent(captured.connectionId, captured.profile, { signal })
     .catch((error: unknown) => {
       if (!signal.aborted) {
