@@ -390,6 +390,9 @@ def test_unreadable_config_never_opts_in(relay, monkeypatch):
     from hermes_cli import config as config_module
     from hermes_cli.config_backend import ConfigBackendUnavailable
     from hermes_cli.config_read_errors import FailedConfigRead
+    # Daybreak never reads the relay's own catalog. Turn model discovery off so the picker's other
+    # probes of the relay stay out of the request count; this test counts Daybreak's lookups only.
+    _relay_config(relay.home, extra="    discover_models: false\n")
     last_good = config_module.load_config_readonly()
     for outcome in (FailedConfigRead(last_good, error=OSError("EIO")), ConfigBackendUnavailable("down"),
                     PermissionError("config.yaml")):
