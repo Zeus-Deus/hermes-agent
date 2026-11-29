@@ -931,6 +931,14 @@ class CLISessionMixin:
             with contextlib.suppress(Exception):
                 sync_resume()
 
+    def _report_terminal_session(self) -> None:
+        """In a Herdr pane, report this session as the one a Herdr restart reopens here. Called once
+        the session holds a conversation (after a turn, on resume), so a restart never reopens an
+        empty session that was discarded. Best-effort and non-blocking (``terminal_herdr``)."""
+        from hermes_cli.terminal_herdr import report_session
+
+        report_session(self.session_id)
+
     def _title_session_id(self) -> str:
         """The row holding this conversation's title: its compression tip. A gateway-backed CLI keeps
         the conversation's creation id while each compression moves the live segment, and the title
