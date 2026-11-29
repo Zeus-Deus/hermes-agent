@@ -332,6 +332,23 @@ def _(rid, params: dict) -> dict:
         include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh"))))
 
 
+@method("model.speed_options")
+@_profile_scoped
+@_catch(5037)
+def _(rid, params: dict) -> dict:
+    """Advertised speed tiers for one saved Responses provider and model (the shared gateway's
+    ``model.speed_options``); a session's live agent lends its key only on that same saved route."""
+    provider, model = params.get("provider"), params.get("model")
+    if (not isinstance(provider, str) or not provider.strip() or len(provider) > 255
+            or not isinstance(model, str) or not model.strip() or len(model) > 512):
+        return _err(rid, 4001, "provider and model are required")
+    from gateway.session_config import speed_tier_flags
+    agent = _session_agent(params)
+    return _ok(rid, speed_tier_flags(
+        provider, model, runtime=agent, live_model=getattr(agent, "model", None),
+        headers=(getattr(agent, "_client_kwargs", None) or {}).get("default_headers")))
+
+
 @method("model.save_key")
 @_profile_scoped
 @_catch(5034)
