@@ -352,11 +352,14 @@ def _(rid, params: dict) -> dict:
         ctx = session_picker_context(None, session_requested=True, fallback_model=_resolve_model())
     else:
         ctx = _model_picker_context(agent)
+    # The chat model menu is the only surface that offers Daybreak on an opted-in relay
+    # (REST settings editors never do).
     return _ok(rid, build_model_options_payload(
         ctx,
         explicit_only=bool(params.get("explicit_only")),
         picker_usage=params.get("picker_usage") is True,
-        include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh"))))
+        include_unconfigured=bool(params.get("include_unconfigured")), refresh=bool(params.get("refresh")),
+        relay_daybreak=True))
 
 
 @method("model.save_key")
