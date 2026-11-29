@@ -25,15 +25,31 @@ _POLL_SECONDS = 1.0
 # A finished process stays interesting this long (main's dock RETAIN_SECONDS).
 _RETAIN_SECONDS = 60
 
+# ``process.list`` rows carry ``command[:200]``; the full text of that many long terminal calls is kept.
+_ROW_COMMAND_CHARS = 200
+_LONG_COMMANDS_KEPT = 64
+
 _view = None
+
+
+def _command_summary(command) -> str:
+    try:
+        from agent.display import summarize_shell_command
+        return summarize_shell_command(str(command or ""))[:_ROW_COMMAND_CHARS]
+    except Exception:
+        return ""
 
 
 class _Proc:
     """The ``ProcessSession`` attributes main's dock reads."""
 
-    def __init__(self, row):
+    def __init__(self, row, full_command=""):
         self.id = row.get("session_id") or ""
         self.command = row.get("command") or ""
+        # One-row footers show the command without its ``cd``/``X=`` plumbing. Worded here, so the
+        # gateway's rows stay as they are: from the full command when this CLI saw the terminal call
+        # start (the row's cut often ends inside that plumbing), else from the row's ``command``.
+        self.command_summary = _command_summary(full_command or self.command)
         self.exit_code = row.get("exit_code")
         self.started_at = float(row.get("started_epoch") or 0.0)
         self.exited_at = float(row.get("exited_at") or 0.0)
@@ -54,6 +70,7 @@ class GatewayProcessView:
         self._lock = threading.Lock()
         self.subagents: list = []
         self.delegating = 0  # delegate_task calls in flight (tool.start minus tool.complete)
+        self.long_commands: dict = {}  # a row's cut ``command`` -> the full terminal command seen starting
         self._subagents_polled = 0.0
         self._subagents_seen = 0.0
         self._subagents_lock = threading.Lock()
@@ -81,7 +98,8 @@ class GatewayProcessView:
             self._polled = now
             self.dirty = False
             result = self.connection.call("process.list", session_id=self.session_id, timeout=5)
-            self.rows = [_Proc(row) for row in (result or {}).get("processes") or []]
+            self.rows = [_Proc(row, self.long_commands.get(row.get("command") or "", ""))
+                         for row in (result or {}).get("processes") or []]
         except (GatewayClientError, RuntimeError) as exc:
             logger.debug("process.list failed: %s", exc)
         finally:
@@ -269,13 +287,21 @@ def mark_dirty():
         _view.mark_dirty()
 
 
-def note_tool(name, started):
+def note_tool(name, started, args=None):
     """Tool start/complete from the session's event stream: a ``delegate_task`` in flight makes the
-    dock poll ``subagent.list`` (provider adapters may prefix tool names, e.g. ``mcp__``)."""
+    dock poll ``subagent.list`` (provider adapters may prefix tool names, e.g. ``mcp__``), and a
+    long ``terminal`` command is remembered in full for its process row's summary."""
     view = _view
-    if view is not None and str(name or "").endswith("delegate_task"):
+    if view is None:
+        return
+    if str(name or "").endswith("delegate_task"):
         view.delegating = max(0, view.delegating + (1 if started else -1))
         view._subagents_polled = 0.0
+    command = args.get("command") if started and isinstance(args, dict) else None
+    if isinstance(command, str) and len(command) > _ROW_COMMAND_CHARS and str(name or "").endswith("terminal"):
+        view.long_commands[command[:_ROW_COMMAND_CHARS]] = command
+        while len(view.long_commands) > _LONG_COMMANDS_KEPT:
+            view.long_commands.pop(next(iter(view.long_commands)), None)
 
 
 def process_view():

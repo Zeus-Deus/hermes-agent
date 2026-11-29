@@ -283,7 +283,9 @@ class CLIChatTurnMixin:
             message = str(message)  # UI metadata is on the staged row, never in model content.
 
         if not getattr(self, "_modern_layout", False):
-            ChatConsole().print(f"[{_accent_hex()}]{'─' * 40}[/]")
+            # Interactive classic turns already opened with the full-width user band; the rule is for -q.
+            if not getattr(self, "_interactive_turn", False):
+                ChatConsole().print(f"[{_accent_hex()}]{'─' * 40}[/]")
             _cprint("")
 
         from agent.notification_presentation import notification_config_snapshot, notification_policy_snapshot
@@ -295,9 +297,12 @@ class CLIChatTurnMixin:
             try:
                 self._reset_stream_state()
                 # Not part of _reset_stream_state: must persist across intermediate turn
-                # boundaries (tool-calling loops), reset once per user turn.
+                # boundaries (tool-calling loops), reset once per user turn. One reply frame
+                # (top rule at the first text, bottom rule at turn end) spans the whole turn.
                 self._reasoning_shown_this_turn = False
                 self._streamed_text_this_turn = ""
+                self._reply_frame_open = False
+                self._running_tools = []
                 self._chat_setup_turn_audio(turn, message, voice_input)
                 # Per-prompt elapsed timer — frozen when the agent thread finishes.
                 self._prompt_start_time = time.time()
@@ -311,6 +316,10 @@ class CLIChatTurnMixin:
                 stamp_settled_session(self, turn)
                 return self._chat_render_turn(turn, agent_thread, interrupt_msg)
             except Exception as e:
+                try:
+                    self._close_reply_frame()
+                except Exception:  # cosmetic; the error line below matters more
+                    logging.getLogger(__name__).debug("reply frame close failed", exc_info=True)
                 self._program_turn_outcome = ("error", str(e))
                 self._sync_program_status()
                 _cprint(t("gateway.model.error_prefix", error=e))
@@ -910,7 +919,10 @@ class CLIChatTurnMixin:
         self._last_turn_failed = bool(turn.result and turn.result.get("failed"))
         if _interrupted_this_turn:
             pending_message = turn.result.get("interrupt_message") or interrupt_msg
-            _show_interrupt_marker = bool(response and pending_message)
+            # Classic: every interrupted turn leaves a receipt in scrollback, with or without a
+            # follow-up. The glyph layout marks only an answer cut short by a new message.
+            _show_interrupt_marker = (bool(response and pending_message) if getattr(self, "_modern_layout", False)
+                                      else True)
         elif interrupt_msg:
             # agent.interrupt() fired but the result doesn't acknowledge it (racy): either
             # the thread had passed its last interrupt check so finalize_turn() never saw
@@ -936,10 +948,14 @@ class CLIChatTurnMixin:
         # intermediate turn boundaries (tool loops) and re-rendered the box after the answer.
         if self.show_reasoning and turn.result and not self._reasoning_shown_this_turn:
             reasoning = turn.result.get("last_reasoning")
+            if reasoning:  # Ctrl+O gets the full text whichever layout or style prints it below.
+                self._transcript().add_reasoning(reasoning, None)
             if reasoning and getattr(self, "_modern_layout", False):
                 from hermes_cli.cli_modern_layout import thought_rows
                 for line in thought_rows(None, reasoning, self.reasoning_full):
                     _cprint(line)
+            elif reasoning and self._reasoning_collapsed():
+                self._print_collapsed_reasoning_recap(reasoning)
             elif reasoning:
                 w = self._scrollback_box_width()
                 r_label = f" {t('cli.chat.reasoning_label')} "
@@ -988,6 +1004,10 @@ class CLIChatTurnMixin:
                 _post_stream_text = _post_stream_transform_output(response, turn.result)
                 if _post_stream_text.strip():
                     _cprint(_post_stream_text)
+                # The answer is the turn's last text block: bar it, unless its reply box already did.
+                if modern and response.strip() and not (turn.result and turn.result.get("shown_before_card")):
+                    from hermes_cli.cli_modern_layout import closing_separator
+                    _cprint(closing_separator(True))
             else:
                 print_reply_box(self, response, mode=mode)
 
@@ -1046,25 +1066,29 @@ def print_reply_box(cli, response, *, mode=None):
         _resp_color = _maybe_remap_for_light_mode("#CD7F32")
         _resp_text = _maybe_remap_for_light_mode("#FFF8DC")
     if getattr(cli, "_modern_layout", False):
-        from hermes_cli.cli_modern_layout import answer_label, closing_separator
-        _cprint(answer_label())
+        from hermes_cli.cli_modern_layout import TEXT_HANG, closing_separator, open_text_block, text_lead
+        _cprint(open_text_block())
+        _prefixes = (text_lead(), TEXT_HANG)
         # soft_wrap leaves the row to the terminal (clean copy, ragged edge). With
         # display.answer_wrap: word, prose is broken on word boundaries — raw/strip text
         # through the same selective wrapper as the stream (rich would wrap fenced code
-        # and split URLs too), and rendered markdown by rich itself.
+        # and split URLs too), and rendered markdown by rich itself. The block's 2-cell
+        # glyph lead/hang narrows the width either way.
         _word = getattr(cli, "_answer_wrap_word", False)
         if _word and mode in ("raw", "strip"):
             from cli import _terminal_width_for_streaming, realign_markdown_tables
             from hermes_cli.cli_modern_layout import wrap_answer_rows
+            _width = _terminal_width_for_streaming() - len(TEXT_HANG)
             _strip = mode == "strip"
-            _text = "\n".join(wrap_answer_rows(response, _terminal_width_for_streaming(), strip=_strip))
+            _text = "\n".join(wrap_answer_rows(response, _width, strip=_strip))
             if _strip:  # the strip path always re-padded tables; keep that
-                _text = realign_markdown_tables(_text, _terminal_width_for_streaming())
+                _text = realign_markdown_tables(_text, _width)
             ChatConsole().print(_render_final_assistant_content(_text, mode="raw"),
-                                style=_resp_text, soft_wrap=True)
+                                style=_resp_text, soft_wrap=True, line_prefixes=_prefixes)
         else:
             ChatConsole().print(_render_final_assistant_content(response, mode=mode),
-                                style=_resp_text, soft_wrap=not _word)
+                                style=_resp_text, soft_wrap=not _word,  # "terminal": resize re-flows
+                                line_prefixes=_prefixes)
         _cprint(closing_separator(True))
         return
     ChatConsole().print(Panel(

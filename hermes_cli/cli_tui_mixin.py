@@ -1868,8 +1868,11 @@ class CLITuiMixin:
         kb.add(Keys.BracketedPaste, eager=True)(self._tui_handle_paste)
         kb.add('c-v')(self._tui_handle_ctrl_v)
         kb.add('escape', 'v')(self._tui_handle_alt_v)
-        from hermes_cli.cli_dock_footer import bind_keys
-        bind_keys(self, kb)
+        # Live-work footer (Ctrl+T/F6, Ctrl+R/F7, footer selection), Alt+Up queue recall,
+        # Ctrl+O transcript viewer.
+        from hermes_cli import cli_dock_footer, cli_transcript, cli_transcript_viewer
+        for bind in (cli_dock_footer.bind_keys, cli_transcript.bind_queue_recall, cli_transcript_viewer.bind_keys):
+            bind(self, kb)
         return kb
 
     def _tui_bind_editor_and_stash(self, kb) -> None:
