@@ -742,6 +742,7 @@ class CLIChatTurnMixin:
         sys.stdout.flush()
         time.sleep(0.15)
         adopt_turn_state(self, turn, self.agent)
+        self._report_terminal_session()
 
     def _handle_discard_command(self, cmd_original: str):
         """/discard <admission_id>: acknowledge a turn the gateway lost in a restart without replaying
