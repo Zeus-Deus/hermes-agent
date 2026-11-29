@@ -32,6 +32,14 @@ import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { recoverInFlightTurnJournal } from '@/lib/inflight-turn-journal'
 import { setSessionYolo } from '@/lib/yolo-session'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
+import {
+  $codingWorkspaceDraft,
+  failCodingWorkspace,
+  prepareCodingWorkspaceForSend,
+  releaseCodingWorkspaceSend,
+  resetCodingWorkspaceDraft,
+  sameWorkspacePath
+} from '@/store/coding-workspaces'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
@@ -469,6 +477,8 @@ export function useSessionActions({
         rotateFreshDraftKey()
       }
 
+      // A new draft starts without a project/checkout choice.
+      resetCodingWorkspaceDraft()
       resetViewSync()
       busyRef.current = false
       setBusy(false)
@@ -542,10 +552,33 @@ export function useSessionActions({
       const startingStoredSessionId = selectedStoredSessionIdRef.current
       const startingRouteToken = getRouteToken()
       const createIntent = (createIntentRef.current ??= randomUuid())
+      // Set while the composer's project/checkout choice is held for this create.
+      let pickedWorkspace: null | string = null
 
       creatingSessionRef.current = true
 
       try {
+        // The composer's project/checkout choice settles first: a new worktree
+        // is created now, and the directory becomes the workspace target below.
+        // A draft without a choice takes no extra step (and no extra tick).
+        if ($codingWorkspaceDraft.get().intent) {
+          const preparedWorkspace = await prepareCodingWorkspaceForSend()
+
+          if (preparedWorkspace === 'superseded') {
+            return null
+          }
+
+          pickedWorkspace = preparedWorkspace?.cwd ?? null
+
+          if (
+            selectedStoredSessionIdRef.current !== startingStoredSessionId ||
+            getRouteToken() !== startingRouteToken
+          ) {
+            // The user left this draft while its checkout was being prepared.
+            return null
+          }
+        }
+
         // The draft's folder: a one-shot target wins, Home scope stays detached so a stale
         // live cwd from the last project cannot leak in (#84220), else live cwd, else default.
         const cwd = resolveFreshDraftCwd()
@@ -577,6 +610,22 @@ export function useSessionActions({
 
         try {
           created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
+
+          if (pickedWorkspace && !sameWorkspacePath(created.info?.cwd, pickedWorkspace)) {
+            // The chat must run where the composer said it would. Drop the
+            // session the backend placed elsewhere and keep the draft.
+            const closeMisplaced = capturedRoute
+              ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
+                  session_id: created.session_id
+                })
+              : requestGateway('session.close', { session_id: created.session_id })
+
+            await closeMisplaced.catch(() => undefined)
+
+            throw new Error(
+              `The backend did not start this chat in the selected workspace (${created.info?.cwd || 'no folder'} instead of ${pickedWorkspace})`
+            )
+          }
 
           stored = created.stored_session_id ?? null
 
@@ -692,7 +741,19 @@ export function useSessionActions({
         await applyNewSessionTitle(created.session_id, stored, capturedRoute, requestGateway, createOverrides?.voiceChat)
 
         return created.session_id
+      } catch (error) {
+        if (pickedWorkspace) {
+          // Shown on the composer's workspace row; the draft and its checkout are kept for a retry.
+          failCodingWorkspace(error)
+        }
+
+        throw error
       } finally {
+        if (pickedWorkspace) {
+          // No session and no error (the user moved on mid-create): unlock the choice.
+          releaseCodingWorkspaceSend()
+        }
+
         // Keep the guard up while a navigate to the new stored id is pending;
         // otherwise clear immediately (abort, error, or create without stored id).
         if (!pendingCreatedStoredSessionIdRef.current) {

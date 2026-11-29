@@ -332,6 +332,29 @@ export const en: Translations = {
     continue: 'Continue in Hermes',
     importError: 'Could not import this conversation.'
   },
+  codingWorkspace: {
+    project: 'Project',
+    workIn: 'Work in',
+    noProject: 'No project',
+    newWorktree: 'New worktree',
+    existingWorktree: 'Existing worktree',
+    currentCheckout: 'Current checkout',
+    projectFolder: 'Project folder',
+    searchProjects: 'Search projects',
+    noProjects: 'No matching projects',
+    browse: 'Browse…',
+    base: 'From branch',
+    detached: 'Detached HEAD',
+    dirtyNotCopied: 'Uncommitted source changes are not copied into the new worktree.',
+    shared: 'This checkout may be shared with other chats. Changes are not isolated.',
+    preparing: 'Preparing workspace',
+    workInProject: 'Work in project…',
+    selectCheckout: 'Choose checkout',
+    folderFailed: 'Could not use this folder as a project',
+    showControls: 'Show coding controls',
+    showControlsDescription:
+      'Show Project and Work in above the input for new chats in this profile. Existing chats and sidebar preferences stay unchanged.'
+  },
   common: {
     apply: 'Apply',
     back: 'Back',
