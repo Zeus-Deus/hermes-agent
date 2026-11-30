@@ -565,56 +565,113 @@ def get_custom_provider_session_affinity_header(
 _FIRST_PARTY_FAST_HOSTS = frozenset({"api.openai.com", "chatgpt.com", "api.anthropic.com", "api.x.ai"})
 
 
+def _fast_mode_route_entries(provider: Any, base_url: Any, config: Optional[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every enabled custom entry declaring the route's endpoint URL, aliases included (deduplication
+    skipped, so an alias cannot hide one); [] for a first-party host or an unresolvable route. With no
+    URL, a named provider stands for the URL the runtime routes it to (credential-free lookup)."""
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
+    from utils import base_url_hostname
+    from hermes_cli.config_read_errors import FailedConfigRead
+    if config is None:
+        config = load_config_readonly()
+    if isinstance(config, FailedConfigRead):  # an unreadable config is no opt-in and no catalog probe
+        return []
+    legacy, providers = config.get("custom_providers"), config.get("providers")
+    raw_entries = [(raw, "") for raw in (legacy if isinstance(legacy, list) else []) if isinstance(raw, dict)]
+    raw_entries += [
+        ({**raw, "base_url": _entry_url(raw)} if _entry_url(raw) else raw, coerce_provider_id(key))
+        for key, raw in (providers.items() if isinstance(providers, dict) else ())
+        if isinstance(raw, dict) and is_provider_enabled(raw)]
+    if not raw_entries:
+        return []
+    name = coerce_provider_id(provider).lower()
+    if not base_url and name not in ("", "auto", "custom"):
+        base_url = (_get_named_custom_provider(name, config=config, resolve_credentials=False) or {}).get("base_url")
+    target = normalize_route_base_url(base_url)
+    host = base_url_hostname(str(base_url or ""))
+    if not target or host in _FIRST_PARTY_FAST_HOSTS or host.endswith(".api.openai.com"):
+        return []
+    return [e for e in (_normalize_custom_provider_entry(raw, provider_key=key) for raw, key in raw_entries)
+            if e and normalize_route_base_url(e["base_url"]) == target]
+
+
+def _fast_mode_flag(entry: dict[str, Any]) -> Optional[bool]:
+    """An entry's ``capabilities.fast_mode`` boolean, None when unset (normalization drops non-booleans)."""
+    capabilities = entry.get("capabilities")
+    return capabilities.get("fast_mode") if isinstance(capabilities, dict) else None
+
+
+def _fast_mode_wire_matches(entries: list[dict[str, Any]], speed_param: bool) -> bool:
+    """``speed`` needs entries declaring ``anthropic_messages``; ``service_tier`` an OpenAI-wire transport."""
+    modes = {str(e.get("api_mode") or "").lower() for e in entries}
+    return modes == {"anthropic_messages"} if speed_param else modes <= {"", "chat_completions", "codex_responses"}
+
+
 def custom_provider_fast_mode_opt_in(
     provider: Any, base_url: Any, *, speed_param: bool = False,
     config: Optional[dict[str, Any]] = None) -> bool:
     """Whether the custom endpoint a route uses declares ``capabilities: {fast_mode: true}``.
 
-    Fast-mode params otherwise reach only the first-party endpoint that bills for them; the flag is
-    the user's statement that a proxy forwards them. Off by default and a YAML boolean only: any
-    other value is no opt-in. Keyed on the endpoint URL, never on a provider label: every enabled
-    entry declaring that URL must opt in (deduplication skipped, so an alias cannot hide one). With
-    no URL, a named provider stands for the URL the runtime routes it to (credential-free lookup).
+    Fast-mode params otherwise reach only the first-party endpoint that bills for them (or, on a
+    Responses endpoint, the tiers its own catalog advertises: :func:`custom_provider_speed_catalog_entry`);
+    the flag is the user's statement that a proxy forwards them for every model Hermes lists as
+    fast-capable. A YAML boolean only. Keyed on the endpoint URL, never on a provider label: every
+    enabled entry declaring that URL must opt in.
 
     ``speed_param`` asks for Anthropic's ``speed`` field, which only a Messages endpoint accepts,
     so the entries must declare ``anthropic_messages``; ``service_tier`` needs entries that do not
     declare a non-OpenAI transport. A config that cannot be read is no opt-in.
     """
     try:
-        from hermes_cli.config import load_config_readonly
-        from hermes_cli.runtime_provider_custom import _entry_url, _get_named_custom_provider
-        from utils import base_url_hostname
-        if config is None:
-            config = load_config_readonly()
-        legacy, providers = config.get("custom_providers"), config.get("providers")
-        raw_entries = [(raw, "") for raw in (legacy if isinstance(legacy, list) else []) if isinstance(raw, dict)]
-        raw_entries += [
-            ({**raw, "base_url": _entry_url(raw)} if _entry_url(raw) else raw, coerce_provider_id(key))
-            for key, raw in (providers.items() if isinstance(providers, dict) else ())
-            if isinstance(raw, dict) and is_provider_enabled(raw)]
-
-        def _opted_in(entry: dict[str, Any]) -> bool:
-            capabilities = entry.get("capabilities")
-            return isinstance(capabilities, dict) and capabilities.get("fast_mode") is True
-
-        if not any(_opted_in(raw) for raw, _ in raw_entries):
-            return False
-        name = coerce_provider_id(provider).lower()
-        if not base_url and name not in ("", "auto", "custom"):
-            base_url = (_get_named_custom_provider(name, config=config, resolve_credentials=False) or {}).get("base_url")
-        target = normalize_route_base_url(base_url)
-        host = base_url_hostname(str(base_url or ""))
-        if not target or host in _FIRST_PARTY_FAST_HOSTS or host.endswith(".api.openai.com"):
-            return False
-        entries = [e for e in (_normalize_custom_provider_entry(raw, provider_key=key) for raw, key in raw_entries)
-                   if e and normalize_route_base_url(e["base_url"]) == target]
-        if not entries or not all(_opted_in(e) for e in entries):
-            return False
-        modes = {str(e.get("api_mode") or "").lower() for e in entries}
-        return modes == {"anthropic_messages"} if speed_param else modes <= {"", "chat_completions", "codex_responses"}
+        entries = _fast_mode_route_entries(provider, base_url, config)
+        return bool(entries) and all(_fast_mode_flag(e) is True for e in entries) and _fast_mode_wire_matches(
+            entries, speed_param)
     except Exception:
         logger.debug("custom endpoint fast-mode opt-in lookup failed", exc_info=True)
         return False
+
+
+def custom_provider_speed_catalog_entry(
+    provider: Any, base_url: Any, *, config: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """The entry whose credential reads the endpoint's speed catalog, when the route defaults to it.
+
+    A Responses endpoint (every entry at the URL declares ``codex_responses``) that leaves
+    ``capabilities.fast_mode`` unset offers exactly the tiers its own ``/models`` catalog advertises
+    per model; ``false`` turns that off and ``true`` selects the static opt-in instead. The entry the
+    route's provider names wins, else the first one at the URL. None otherwise, or on unreadable config.
+    """
+    try:
+        entries = _fast_mode_route_entries(provider, base_url, config)
+        if not entries or any(_fast_mode_flag(e) is not None or e.get("api_mode") != "codex_responses"
+                              for e in entries):
+            return None
+        name = coerce_provider_id(provider).lower().removeprefix("custom:")
+        return next((e for e in entries if name and name in (
+            str(e.get("provider_key") or "").lower(), str(e.get("name") or "").lower())), entries[0])
+    except Exception:
+        logger.debug("custom endpoint speed-catalog lookup failed", exc_info=True)
+        return None
+
+
+def custom_fast_mode_hint(model: Any, provider: Any, base_url: Any) -> str:
+    """How to enable fast mode by hand, when Hermes lists *model* as fast-capable but the custom endpoint
+    the route uses neither advertises a tier for it nor sets ``capabilities.fast_mode`` (and setting it
+    would take effect on this endpoint's transport); "" otherwise."""
+    try:
+        from hermes_cli.models import _is_anthropic_fast_model, model_supports_fast_mode, resolve_fast_mode_overrides
+        if not model_supports_fast_mode(model) or resolve_fast_mode_overrides(
+                model, provider=provider, base_url=base_url) is not None:
+            return ""
+        entries = _fast_mode_route_entries(provider, base_url, None)
+        if not entries or any(_fast_mode_flag(e) is not None for e in entries) or not _fast_mode_wire_matches(
+                entries, _is_anthropic_fast_model(model)):
+            return ""
+    except Exception:
+        logger.debug("custom endpoint fast-mode hint failed", exc_info=True)
+        return ""
+    return (f"This custom endpoint does not advertise a fast tier for {model}. If it forwards fast mode, "
+            "add `capabilities: {fast_mode: true}` to its entry under `providers:` in config.yaml.")
 
 
 def get_custom_provider_context_length(

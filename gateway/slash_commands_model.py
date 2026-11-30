@@ -1148,7 +1148,9 @@ class GatewayModelCommandsMixin:
             # No usable route at all (the turn fails too): judge the configured model alone.
             model, runtime = _resolve_gateway_model(user_config), {}
         if not _fast_route_supports(model, runtime):
-            return t("gateway.fast.not_supported")
+            from hermes_cli.config_providers import custom_fast_mode_hint
+            hint = custom_fast_mode_hint(model, runtime.get("provider"), runtime.get("base_url"))
+            return t("gateway.fast.not_supported") + (f"\n{hint}" if hint else "")
         args = FAST_ARG_ALIASES.get(args, args)
         from agent.codex_service_tiers import ultrafast_offered
         ultrafast = ultrafast_offered(model, provider=runtime.get("provider"), base_url=runtime.get("base_url"),

@@ -1846,6 +1846,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         saved = explicit_global and _save("agent.service_tier", saved_value)
         outcome = _scope_outcome(explicit_global, saved)
         _cp(_accent_line(_t("fast.set_to", feature=feature_name, value=saved_value.upper(), scope=outcome)))
+        if self.service_tier:  # A custom endpoint may still take no tier: say how to turn it on there.
+            agent = getattr(self, "agent", None)
+            route = [getattr(agent, f, None) or getattr(self, f, None) for f in ("provider", "base_url")]
+            if hint := _probe("hermes_cli.config_providers", "custom_fast_mode_hint", "", model, *route):
+                _cp(_dim_line(hint))
 
     # ---- /debug, /update, /voice, /wake ---------------------------------------------------
     def _handle_debug_command(self, cmd_original: str = ""):
