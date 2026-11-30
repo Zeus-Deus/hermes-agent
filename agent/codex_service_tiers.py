@@ -6,7 +6,10 @@ Daybreak is the opposite: it is requested only when the catalog explicitly lists
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
+import threading
 import time
 from typing import Any, NamedTuple
 
@@ -48,6 +51,93 @@ def _advertised_tiers(entry: dict[str, Any]) -> frozenset[str] | None:
     if isinstance(speeds, list) and all(isinstance(item, str) for item in speeds):
         return frozenset({"fast": "priority"}.get(item, item) for item in speeds)
     return frozenset() if tiers == [] else None
+
+
+# Speed tiers a custom Responses endpoint advertises in its own Codex-shaped catalog. In memory only,
+# keyed by profile, endpoint and credential identity (a key_cmd's command, never its token), so the
+# gate's frequent calls neither mint a token nor refetch: (expires_at, {slug: tiers}).
+_route_catalogs: dict[str, tuple[float, dict[str, frozenset[str]]]] = {}
+_route_lock = threading.Lock()
+_ROUTE_NEGATIVE_TTL = 300
+_KEY_CMD_SOURCES: dict[tuple[str, str], Any] = {}
+
+
+def clear_route_catalogs() -> None:
+    with _route_lock:
+        _route_catalogs.clear()
+
+
+def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[dict[str, frozenset[str]], bool]:
+    """``(tiers per slug, answered)`` from the endpoint's ``/models`` catalog; answered is False on failure."""
+    from agent import model_metadata_http
+    from agent.model_metadata import fetch_codex_catalog_entries
+    headers = {"authorization": f"Bearer {token}"} if token else {}
+    headers.update({str(k).lower(): str(v) for k, v in (extra_headers or {}).items()})
+    try:
+        entries, status = fetch_codex_catalog_entries(lambda url: model_metadata_http.get(
+            url, headers=headers, timeout=(3, 5), verify=model_metadata_http.resolve_verify(base)), base_url=base)
+    except Exception as exc:
+        logger.debug("Speed catalog probe of %s failed: %s", base, type(exc).__name__)
+        return {}, False
+    catalog = {}
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
+            tiers = _advertised_tiers(entry)
+            if tiers is not None:
+                catalog[entry["slug"].strip()] = tiers
+    return catalog, status == 200
+
+
+def _route_catalog(entry: dict[str, Any]) -> dict[str, frozenset[str]]:
+    from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
+    from hermes_constants import hermes_home_key
+    base = str(entry["base_url"]).rstrip("/")
+    name = str(entry.get("name") or "custom")
+    home, command = hermes_home_key(), str(entry.get("key_cmd") or "").strip()
+    token = ""
+    if not command:
+        from hermes_cli.runtime_provider_custom import _entry_credential, _rp
+        token = _entry_credential(_rp(), entry, name)
+        token = token if isinstance(token, str) else ""
+    identity = json.dumps([home, base, f"cmd:{command}" if command else f"key:{token}",
+                           entry.get("extra_headers") or {}], sort_keys=True, default=str)
+    key = hashlib.sha256(identity.encode()).hexdigest()
+    with _route_lock:
+        cached = _route_catalogs.get(key)
+        if cached and cached[0] > time.monotonic():
+            return cached[1]
+    if command:  # One token source per profile and command, so its own cache spares re-minting.
+        source = _KEY_CMD_SOURCES.setdefault((home, command), build_command_token_provider(command, name))
+        token = materialize_probe_api_key(source)
+    # A token command that failed leaves no credential: never probe its endpoint without one.
+    catalog, answered = _fetch_route_catalog(base, token, entry.get("extra_headers")) if token or not command else ({}, False)
+    with _route_lock:
+        if key not in _route_catalogs and len(_route_catalogs) >= _MAX_CATALOGS:
+            del _route_catalogs[min(_route_catalogs, key=lambda k: _route_catalogs[k][0])]
+        _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), catalog)
+    return catalog
+
+
+def custom_route_tiers(model: Any, *, provider: Any = None, base_url: Any = None,
+                       config: dict[str, Any] | None = None) -> frozenset[str] | None:
+    """The speed tiers the custom Responses endpoint behind this route advertises for *model* in its own
+    catalog (``service_tiers`` / ``additional_speed_tiers``, as the Codex catalog publishes them), or None
+    when the route does not default to its catalog (see ``custom_provider_speed_catalog_entry``), the
+    catalog is unreachable, or it does not list the model. Never raises."""
+    if not model or not (provider or base_url):
+        return None
+    try:
+        from agent.model_metadata import strip_codex_context_variant_suffix
+        from hermes_cli.config_providers import custom_provider_speed_catalog_entry
+        entry = custom_provider_speed_catalog_entry(provider, base_url, config=config)
+        if entry is None:
+            return None
+        catalog = _route_catalog(entry)
+        slug = strip_codex_context_variant_suffix(str(model)).strip()
+        return catalog.get(slug, next((tiers for key, tiers in catalog.items() if key.lower() == slug.lower()), None))
+    except Exception:
+        logger.debug("custom endpoint speed catalog lookup failed", exc_info=True)
+        return None
 
 
 def _advertised_cyber_programs(entry: dict[str, Any]) -> frozenset[str] | None:
@@ -486,7 +576,8 @@ def extended_context_window(model: Any, *, provider: Any = None, base_url: Any =
     return ctx if source in {"live", "memory"} and ctx and base_ctx and ctx > base_ctx else None
 
 
-def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> bool:
+def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None,
+                      config: dict[str, Any] | None = None) -> bool:
     """Whether ``/fast ultrafast`` (and the Ultrafast picker row) is offered on this route: the route
     gate plus, on the ChatGPT/Codex subscription, the account's own Codex catalog. That backend accepts
     ``service_tier: "ultrafast"`` from a plan without the entitlement and silently serves the default
@@ -495,7 +586,7 @@ def ultrafast_offered(model: Any, *, provider: Any = None, base_url: Any = None,
     from urllib.parse import urlparse
 
     from hermes_cli.models import normalize_provider, resolve_fast_mode_overrides
-    if resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier="ultrafast") is None:
+    if resolve_fast_mode_overrides(model, provider=provider, base_url=base_url, tier="ultrafast", config=config) is None:
         return False
     on_codex_sub = (provider and normalize_provider(provider) == "openai-codex") or (
         (urlparse(str(base_url or "")).hostname or "").lower() == "chatgpt.com")

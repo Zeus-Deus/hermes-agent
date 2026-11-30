@@ -1231,7 +1231,8 @@ def _is_anthropic_fast_model(model_id: Optional[str]) -> bool:
 
 
 def _fast_mode_route_supported(
-    model_id: Optional[str], provider: Optional[str], base_url: Optional[str], tier: Optional[str] = None) -> bool:
+    model_id: Optional[str], provider: Optional[str], base_url: Optional[str], tier: Optional[str] = None,
+    config: Optional[dict[str, Any]] = None) -> bool:
     """Only the first-party endpoint that bills for fast mode may receive its params, or a custom
     endpoint whose config entry opts in with ``capabilities: {fast_mode: true}`` (a proxy that forwards them)."""
     from urllib.parse import urlparse
@@ -1251,7 +1252,7 @@ def _fast_mode_route_supported(
     host = (urlparse(str(base_url or "")).hostname or "").lower()
     if (not provider or normalize_provider(provider) in allowed) and (not host or host in allowed.values()):
         return True
-    return custom_provider_fast_mode_opt_in(provider, route_url, speed_param=speed_param)
+    return custom_provider_fast_mode_opt_in(provider, route_url, speed_param=speed_param, config=config)
 
 
 def model_supports_ultrafast(model_id: Optional[str]) -> bool:
@@ -1264,15 +1265,23 @@ def model_supports_ultrafast(model_id: Optional[str]) -> bool:
 
 def resolve_fast_mode_overrides(
     model_id: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
-    tier: Optional[str] = None,
+    tier: Optional[str] = None, config: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any] | None:
     """Route/model-gated fast overrides for /fast and bounded windows; None if unsupported.
-    Ultrafast never silently downgrades to Priority. Bedrock has its own capability matrix."""
+    Ultrafast never silently downgrades to Priority. Bedrock has its own capability matrix, and a custom
+    Responses endpoint's own catalog decides per model which tiers it offers. ``config`` is a loaded
+    config snapshot for callers that ask per model (the picker), so the lookup does not re-read it."""
+    from agent.codex_service_tiers import custom_route_tiers
+
     if normalize_provider(provider) == "bedrock":
         return bedrock_fast_mode_overrides(model_id, base_url, tier)
+    advertised = custom_route_tiers(model_id, provider=provider, base_url=base_url, config=config)
+    if advertised is not None:
+        wanted = "ultrafast" if tier == "ultrafast" else "priority"
+        return {"service_tier": wanted} if wanted in advertised else None
     if not model_supports_fast_mode(model_id):
         return None
-    if (provider or base_url) and not _fast_mode_route_supported(model_id, provider, base_url, tier):
+    if (provider or base_url) and not _fast_mode_route_supported(model_id, provider, base_url, tier, config):
         return None
     if tier == "ultrafast":
         return {"service_tier": "ultrafast"} if model_supports_ultrafast(model_id) else None
@@ -2042,7 +2051,9 @@ def clear_provider_models_cache(provider: Optional[str] = None) -> None:
     """Drop one provider's cache entry, or wipe the whole cache (``provider=None``). Used by
     ``/model --refresh`` and ``hermes model --refresh``."""
     try:
+        from agent.codex_service_tiers import clear_route_catalogs
         from hermes_cli.model_catalog import clear_fetch_backoff
+        clear_route_catalogs()  # a custom endpoint's speed tiers are re-read too
         clear_fetch_backoff()  # a recovered catalog is fetched now, not after the offline backoff
         # Native Ollama tags are keyed by root URL, not provider slug: clear them on every refresh.
         _OLLAMA_LOCAL_MODELS_CACHE.clear()

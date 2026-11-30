@@ -19,6 +19,17 @@ OTHER = "http://127.0.0.1:18081/v1"
 MESSAGES = "http://127.0.0.1:18082/anthropic"
 
 
+@pytest.fixture(autouse=True)
+def _no_speed_catalog(monkeypatch):
+    """A Responses entry without the flag reads its endpoint's catalog: here it never answers
+    (``test_fast_mode_catalog.py`` covers an endpoint that does)."""
+    from agent import codex_service_tiers
+    codex_service_tiers.clear_route_catalogs()
+    monkeypatch.setattr(codex_service_tiers, "_fetch_route_catalog", lambda *args: ({}, False))
+    yield
+    codex_service_tiers.clear_route_catalogs()
+
+
 @pytest.fixture
 def write_config(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -75,7 +86,8 @@ def test_opted_in_messages_endpoint_gets_speed_and_no_service_tier(write_config)
 
 @pytest.mark.parametrize("flag", [None, "false", '"true"', "catalog", "1", "[true]", "{policy: catalog}"])
 def test_endpoint_without_boolean_opt_in_stays_gated(write_config, flag):
-    """Only a YAML boolean ``true`` opts in; a string policy from another build reads as off."""
+    """Only a YAML boolean ``true`` opts in to Hermes' list; anything else on this Responses endpoint
+    leaves it to the endpoint's catalog, which says nothing here, so it stays gated."""
     write_config("providers:\n" + _provider("plain-proxy", PROXY, flag, transport="responses"))
 
     assert resolve_fast_mode_overrides("gpt-5.5", provider="custom:plain-proxy", base_url=PROXY) is None

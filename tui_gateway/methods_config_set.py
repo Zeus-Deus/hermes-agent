@@ -255,7 +255,9 @@ def _set_fast(rid, params, key, value, session):
                                      access_token=getattr(agent, "api_key", None)):
                 overrides = None
         if overrides is None:
-            return _err(rid, 4002, f"{nv} mode is not available for this model")
+            from hermes_cli.config_providers import custom_fast_mode_hint
+            hint = custom_fast_mode_hint(target_model, getattr(agent, "provider", None), getattr(agent, "base_url", None))
+            return _err(rid, 4002, f"{nv} mode is not available for this model" + (f". {hint}" if hint else ""))
     if session is not None:
         # Session-scoped like `reasoning` (global = `--global` / Settings → Model): writing config.yaml
         # here flipped fast mode for every surface. The create override survives rebuilds; "" pins normal.
