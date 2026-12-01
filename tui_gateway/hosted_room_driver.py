@@ -829,7 +829,9 @@ class HostedRoomRuntime:
                 should_wake = binding.room_id in self._rooms_needing_reschedule
                 self._rooms_needing_reschedule.discard(binding.room_id)
             if should_wake:
-                self.wakeup()
+                # The supervisor can refill this slot. Don't mark still-running
+                # siblings again, or overlapping room passes wake one another.
+                self._wake.set()
 
     def _process_room(self, binding: HostedRoomBinding) -> None:
         # A persisted Stop must recover before historical publication/checkpoint
