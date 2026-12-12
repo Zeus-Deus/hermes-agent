@@ -13,6 +13,7 @@ import time
 import threading as _threading
 from dataclasses import dataclass, field
 from typing import Any, List, Optional
+from agent.codex_service_tiers import custom_route_context_variants
 from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
 from hermes_cli.providers import custom_provider_aliases, custom_provider_slug, get_label
 from utils import base_url_host_matches, same_base_url_origin
@@ -1469,7 +1470,23 @@ def list_authenticated_providers(
     if custom_providers and isinstance(custom_providers, list):
         _lap_custom_provider_rows(b, custom_providers)
 
+    # The list itself asks no endpoint for its catalog and mints no ``key_cmd`` token: it offers what a
+    # catalog already in memory publishes (capability building reads it where speed tiers are read).
+    add_route_context_variants(b.results)
     return _finalize_picker_rows(b.results, user_providers, current_model)
+
+
+def add_route_context_variants(rows: list[dict], *, fetch: bool = False, config: dict | None = None) -> None:
+    """A custom Responses endpoint's row lists ``<slug>-900k`` right after each base id its own catalog
+    gives a larger window, as the subscription's row does. ``fetch`` reads the catalog the row's speed
+    tiers come from; without it the row offers what a catalog already in memory publishes."""
+    for row in rows:
+        if not (row.get("is_user_defined") and row.get("api_url") and row.get("models")):
+            continue
+        models = custom_route_context_variants(
+            row["models"], provider=row["slug"], base_url=row["api_url"], fetch=fetch, config=config)
+        row["total_models"] += len(models) - len(row["models"])
+        row["models"] = models
 
 
 def _finalize_picker_rows(results: list, user_providers, current_model: str) -> list:

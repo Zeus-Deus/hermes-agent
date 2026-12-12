@@ -53,10 +53,12 @@ def _advertised_tiers(entry: dict[str, Any]) -> frozenset[str] | None:
     return frozenset() if tiers == [] else None
 
 
-# Speed tiers a custom Responses endpoint advertises in its own Codex-shaped catalog. In memory only,
-# keyed by profile, endpoint and credential identity (a key_cmd's command, never its token), so the
-# gate's frequent calls neither mint a token nor refetch: (expires_at, {slug: tiers}).
-_route_catalogs: dict[str, tuple[float, dict[str, frozenset[str]]]] = {}
+# What a custom Responses endpoint publishes per model in its own Codex-shaped catalog: speed tiers and
+# context windows. In memory only, keyed by profile, endpoint and credential identity (a key_cmd's
+# command, never its token), so the gates' frequent calls neither mint a token nor refetch:
+# (expires_at, {slug: tiers}, {lowercased slug: (context_window, max_context_window)}).
+_RouteWindows = dict[str, tuple[int, int]]
+_route_catalogs: dict[str, tuple[float, dict[str, frozenset[str]], _RouteWindows]] = {}
 _route_lock = threading.Lock()
 _ROUTE_NEGATIVE_TTL = 300
 _KEY_CMD_SOURCES: dict[tuple[str, str], Any] = {}
@@ -67,8 +69,23 @@ def clear_route_catalogs() -> None:
         _route_catalogs.clear()
 
 
-def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[dict[str, frozenset[str]], bool]:
-    """``(tiers per slug, answered)`` from the endpoint's ``/models`` catalog; answered is False on failure."""
+def _published_windows(entries: list[Any]) -> _RouteWindows:
+    """Both context windows per slug, only where its row publishes both. A slug whose rows disagree
+    publishes none: there is no telling which row the endpoint serves."""
+    rows: dict[str, tuple[Any, Any]] = {}
+    disagree = set()
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
+            slug, pair = entry["slug"].strip().lower(), (entry.get("context_window"), entry.get("max_context_window"))
+            if rows.setdefault(slug, pair) != pair:
+                disagree.add(slug)
+    return {slug: pair for slug, pair in rows.items()
+            if slug not in disagree and all(type(window) is int and window > 0 for window in pair)}
+
+
+def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[dict[str, frozenset[str]], _RouteWindows, bool]:
+    """``(tiers per slug, windows per slug, answered)`` from the endpoint's ``/models`` catalog;
+    answered is False on failure."""
     from agent import model_metadata_http
     from agent.model_metadata import fetch_codex_catalog_entries
     headers = {"authorization": f"Bearer {token}"} if token else {}
@@ -77,18 +94,20 @@ def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[dic
         entries, status = fetch_codex_catalog_entries(lambda url: model_metadata_http.get(
             url, headers=headers, timeout=(3, 5), verify=model_metadata_http.resolve_verify(base)), base_url=base)
     except Exception as exc:
-        logger.debug("Speed catalog probe of %s failed: %s", base, type(exc).__name__)
-        return {}, False
+        logger.debug("Catalog probe of %s failed: %s", base, type(exc).__name__)
+        return {}, {}, False
     catalog = {}
     for entry in entries:
         if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
             tiers = _advertised_tiers(entry)
             if tiers is not None:
                 catalog[entry["slug"].strip()] = tiers
-    return catalog, status == 200
+    return catalog, _published_windows(entries), status == 200
 
 
-def _route_catalog(entry: dict[str, Any]) -> dict[str, frozenset[str]]:
+def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[dict[str, frozenset[str]], _RouteWindows]:
+    """The endpoint's catalog, read with *entry*'s own credential and headers. ``fetch=False`` answers
+    with the windows memory holds (none when it holds none): no token is minted and nothing is asked."""
     from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
     from hermes_constants import hermes_home_key
     base = str(entry["base_url"]).rstrip("/")
@@ -105,17 +124,24 @@ def _route_catalog(entry: dict[str, Any]) -> dict[str, frozenset[str]]:
     with _route_lock:
         cached = _route_catalogs.get(key)
         if cached and cached[0] > time.monotonic():
-            return cached[1]
+            return cached[1], cached[2]
+    if not fetch:
+        return {}, (cached[2] if cached else {})
     if command:  # One token source per profile and command, so its own cache spares re-minting.
         source = _KEY_CMD_SOURCES.setdefault((home, command), build_command_token_provider(command, name))
         token = materialize_probe_api_key(source)
     # A token command that failed leaves no credential: never probe its endpoint without one.
-    catalog, answered = _fetch_route_catalog(base, token, entry.get("extra_headers")) if token or not command else ({}, False)
+    tiers, windows, answered = (_fetch_route_catalog(base, token, entry.get("extra_headers"))
+                                if token or not command else ({}, {}, False))
+    if not answered and cached:
+        # A failed refresh is no newer evidence: a running ``-900k`` session keeps its window (a smaller
+        # budget would compact it) until a catalog that answers replaces it. Tiers are never kept.
+        windows = cached[2]
     with _route_lock:
         if key not in _route_catalogs and len(_route_catalogs) >= _MAX_CATALOGS:
             del _route_catalogs[min(_route_catalogs, key=lambda k: _route_catalogs[k][0])]
-        _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), catalog)
-    return catalog
+        _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), tiers, windows)
+    return tiers, windows
 
 
 def custom_route_tiers(model: Any, *, provider: Any = None, base_url: Any = None,
@@ -132,12 +158,64 @@ def custom_route_tiers(model: Any, *, provider: Any = None, base_url: Any = None
         entry = custom_provider_speed_catalog_entry(provider, base_url, config=config)
         if entry is None:
             return None
-        catalog = _route_catalog(entry)
+        catalog, _windows = _route_catalog(entry)
         slug = strip_codex_context_variant_suffix(str(model)).strip()
         return catalog.get(slug, next((tiers for key, tiers in catalog.items() if key.lower() == slug.lower()), None))
     except Exception:
         logger.debug("custom endpoint speed catalog lookup failed", exc_info=True)
         return None
+
+
+def _route_windows(provider: Any, base_url: Any, config: dict[str, Any] | None, ask: str) -> list[_RouteWindows]:
+    """The windows each deciding entry's catalog publishes for the custom Responses endpoint behind this
+    route (``custom_provider_window_entries``); none for any other route. *ask* says who may be asked:
+    ``"all"`` when a ``-900k`` id is in use (a session's budget, ``/model``); ``"listed"`` for a list or
+    label, which reads only the entry the route's speed tiers already come from; ``"none"`` for memory only."""
+    from hermes_cli.config_providers import custom_provider_speed_catalog_entry, custom_provider_window_entries
+    speed = custom_provider_speed_catalog_entry(provider, base_url, config=config) if ask == "listed" else None
+    return [_route_catalog(entry, fetch=ask == "all" or (speed is not None and entry == speed))[1]
+            for entry in custom_provider_window_entries(provider, base_url, config=config)]
+
+
+def _extended_window(catalogs: list[_RouteWindows], model: Any) -> int | None:
+    """The ``-900k`` budget every one of *catalogs* allows *model*: the smallest, None when one does not extend it."""
+    from agent import model_metadata as metadata
+    # The id exactly as the endpoint lists it: ``vendor/gpt-a`` is another model than the catalog's ``gpt-a``.
+    slug = metadata.strip_codex_context_variant_suffix(str(model or "")).lower()
+    budgets = [metadata.codex_extended_window(slug, *windows[slug]) if slug in windows else None for windows in catalogs]
+    allowed = [budget for budget in budgets if budget]
+    return min(allowed) if allowed and len(allowed) == len(budgets) else None
+
+
+def custom_route_context_variants(models: list, *, provider: Any, base_url: Any, fetch: bool,
+                                  config: dict[str, Any] | None = None) -> list:
+    """*models* with ``<slug>-900k`` right after each base id the custom Responses endpoint's own catalog
+    gives a larger window (both windows published, judged by ``codex_extended_window``), as the
+    subscription's list carries them; unchanged for any other route. ``fetch=False`` offers only what a
+    catalog already in memory publishes. Never raises."""
+    from agent.model_metadata import CODEX_CONTEXT_VARIANT_SUFFIX
+    try:
+        from hermes_cli.models import normalize_provider
+        # A row named as the subscription provider is labelled and budgeted as it (``extended_context_window``).
+        ask = "listed" if fetch else "none"
+        windows = [] if normalize_provider(provider) == "openai-codex" else _route_windows(provider, base_url, config, ask)
+    except Exception:
+        logger.debug("custom endpoint context-window lookup failed", exc_info=True)
+        windows = []
+    offered = {model + CODEX_CONTEXT_VARIANT_SUFFIX for model in models
+               if windows and isinstance(model, str) and not model.lower().endswith(CODEX_CONTEXT_VARIANT_SUFFIX)
+               and _extended_window(windows, model)}
+    out: list = []
+    placed: set = set()
+    for model in models:
+        if isinstance(model, str) and model in offered:
+            continue  # a saved pick the list put first: it goes after its base, once
+        out.append(model)
+        variant = model + CODEX_CONTEXT_VARIANT_SUFFIX if isinstance(model, str) else None
+        if variant in offered and variant not in placed:
+            placed.add(variant)
+            out.append(variant)
+    return out
 
 
 def _advertised_cyber_programs(entry: dict[str, Any]) -> frozenset[str] | None:
@@ -556,16 +634,26 @@ def apply_daybreak(agent: Any, overrides: dict[str, Any]) -> None:
     overrides["extra_body"] = extra_body
 
 
-def extended_context_window(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None) -> int | None:
+def extended_context_window(model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None,
+                            config: dict[str, Any] | None = None, listing: bool = False) -> int | None:
     """The budget a ``-900k`` pick resolves to on this account (the picker's toggle label), or None when this
-    account's catalog gives it no larger window than the base, the route is not the subscription, or it is unread."""
+    account's catalog gives it no larger window than the base, or it is unread. The route is the subscription,
+    or a custom Responses endpoint, whose own catalog (read with its entry's credential) then decides;
+    ``config`` is a caller's config snapshot for that lookup (None reads config.yaml). ``listing`` is a
+    picker's label: a custom endpoint is then asked only where its speed tiers are read anyway."""
     from agent.codex_headers import CODEX_AUX_BASE_URL, is_official_codex_base_url
     from agent import model_metadata as metadata
     from hermes_cli.models import normalize_provider
-    base = str(base_url or "").strip() or CODEX_AUX_BASE_URL
-    if not provider or normalize_provider(provider) != "openai-codex" or not is_official_codex_base_url(base):
+    if not provider or not str(model or "").lower().endswith(metadata.CODEX_CONTEXT_VARIANT_SUFFIX):
         return None
-    if not str(model or "").lower().endswith(metadata.CODEX_CONTEXT_VARIANT_SUFFIX):
+    if normalize_provider(provider) != "openai-codex":
+        try:
+            return _extended_window(_route_windows(provider, base_url, config, "listed" if listing else "all"), model)
+        except Exception:
+            logger.debug("custom endpoint context-window lookup failed", exc_info=True)
+            return None
+    base = str(base_url or "").strip() or CODEX_AUX_BASE_URL
+    if not is_official_codex_base_url(base):
         return None
     token = _account_catalog_token(access_token)
     if token is None:

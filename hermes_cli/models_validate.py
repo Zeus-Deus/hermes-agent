@@ -364,8 +364,13 @@ def _validate_ollama_native(req: _Request) -> Optional[dict[str, Any]]:
 
 
 def _validate_custom(req: _Request) -> dict[str, Any]:
+    from agent.codex_service_tiers import extended_context_window
     from hermes_cli import models as _m
 
+    # A ``-900k`` variant is Hermes' own alias, so no listing names it: a Responses endpoint whose own
+    # catalog gives the base model a larger window offers it (the picker lists it from the same read).
+    if extended_context_window(req.lookup, provider=req.provider or req.normalized, base_url=req.base_url):
+        return _accept()
     # Probe with the auth shape the api_mode expects.
     anthropic_style = req.api_mode == "anthropic_messages"
     probe_kwargs = {"api_mode": req.api_mode} if anthropic_style else {}

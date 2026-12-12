@@ -183,6 +183,11 @@ def build_models_payload(
         except Exception:
             metadata_config = None
     if capabilities:
+        # Capability building reads a custom Responses endpoint's catalog for its speed tiers: the row's
+        # ``-900k`` picks come from that same read.
+        from hermes_cli.model_switch_providers import add_route_context_variants
+
+        add_route_context_variants(rows, fetch=True, config=metadata_config)
         _apply_capabilities(rows, metadata_config=metadata_config, relay_daybreak=relay_daybreak)
     if featured:
         _apply_featured(rows, metadata_config=metadata_config)
@@ -739,7 +744,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["ultrafast"] = True
             if model in daybreak:
                 entry["daybreak"] = True
-            if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
+            # The label asks a custom endpoint only where its speed tiers are read anyway; else memory answers.
+            if (window := extended_context_window(model, **route, listing=True)):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
             if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
                 entry["persistent_reasoning"] = True
