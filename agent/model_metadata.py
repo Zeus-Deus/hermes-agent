@@ -1997,16 +1997,15 @@ def _catalog_or_fallback(model: str, base_url: str) -> int:
 
 
 def _resolve_custom_codex_route_context_length(model: str, base_url: str, api_key: str, provider: str) -> int:
-    """Step 2 for a custom ``api_mode: codex_responses`` route — a Codex proxy on a generic URL.
-    The Codex OAuth table (with the opted-in ``-900k`` bump) answers first: the proxy's own /models
-    and the direct-API catalog both advertise the 1.05M direct window that Codex does not honour.
-    The proxy's context_window is never trusted; only an opted-in ``-900k`` variant asks the route's own
-    catalog (with the route's own key), and only for its max_context_window cap. Slugs the table does
-    not know take the ordinary endpoint probes."""
-    ctx, _source = _resolve_codex_oauth_context_length_with_source(model)
-    if ctx and api_key and is_codex_context_variant(model):
-        # The -900k bump is an account-level assumption; a gateway whose own catalog publishes a
-        # Codex-shaped max_context_window caps it, as the native provider's live catalog does.
+    """Step 2 for a custom ``api_mode: codex_responses`` route — a Codex proxy on a generic URL. A ``-900k`` variant the
+    route's own catalog extends gets that window (``extended_context_window``; never offline). Otherwise the Codex OAuth table
+    (with the allowlist's ``-900k`` bump) answers first: the proxy's own /models and the direct-API catalog both advertise the
+    1.05M direct window that Codex does not honour. Either answer assumes the account, so the route's own catalog, asked with
+    the session's own key, caps it at its max_context_window, as the live catalog does natively. Unknown slugs take the endpoint probes."""
+    from agent.codex_service_tiers import extended_context_window
+    window = None if model_metadata_http.is_offline() else extended_context_window(model, provider=provider or "custom", base_url=base_url)
+    ctx = window or _resolve_codex_oauth_context_length_with_source(model)[0]
+    if ctx and api_key and (window or is_codex_context_variant(model)):
         _fetch_codex_oauth_context_lengths_with_source(api_key, base_url)
         cap = _cached_codex_catalog_max(api_key, base_url, _bare_codex_slug(strip_codex_context_variant_suffix(model)))
         if cap and cap < ctx:

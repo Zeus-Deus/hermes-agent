@@ -654,6 +654,26 @@ def custom_provider_speed_catalog_entry(
         return None
 
 
+def custom_provider_window_entries(
+    provider: Any, base_url: Any, *, config: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
+    """The entries whose own Codex-shaped ``/models`` catalogs decide a ``-900k`` budget on a custom
+    Responses endpoint (every entry at the route's URL declares ``codex_responses``): the entry the
+    route's provider names, else every entry at the URL. A running session is a bare ``custom`` route
+    that does not say which entry it is, so all of them have to allow the window. [] for any other
+    transport, a first-party host, or an unreadable config. ``capabilities.fast_mode`` plays no part."""
+    try:
+        entries = _fast_mode_route_entries(provider, base_url, config)
+        if any(e.get("api_mode") != "codex_responses" for e in entries):
+            return []
+        name = coerce_provider_id(provider).lower().removeprefix("custom:")
+        named = [e for e in entries if name and name in (
+            str(e.get("provider_key") or "").lower(), str(e.get("name") or "").lower())]
+        return named[:1] or entries
+    except Exception:
+        logger.debug("custom endpoint catalog lookup failed", exc_info=True)
+        return []
+
+
 def custom_fast_mode_hint(model: Any, provider: Any, base_url: Any) -> str:
     """How to enable fast mode by hand, when Hermes lists *model* as fast-capable but the custom endpoint
     the route uses neither advertises a tier for it nor sets ``capabilities.fast_mode`` (and setting it
