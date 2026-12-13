@@ -87,6 +87,7 @@ def _refresh_declared_dependencies(
     *,
     interactive: bool,
     assume_deps_consent: bool = False,
+    approved_dependencies: tuple[str, ...] = (),
 ) -> None:
     """Dependency changes carried by an update clear the same gates as an install.
 
@@ -133,6 +134,10 @@ def _refresh_declared_dependencies(
     # and an inactive plugin flipping to kind: model-provider must still get consent.
     if assume_deps_consent and was_active:
         return
+    # Only the manifest requirements shown for this staged pin. A packaging project or
+    # an undisclosed requirement (e.g. another dependency alias) still needs CLI review.
+    if was_active and added and after.pyproject is None and set(added).issubset(approved_dependencies):
+        return
     if not interactive:
         raise pc.PluginOperationError(
             f"The update declares new Python dependencies ({', '.join(added) or 'in its pyproject.toml'}); "
@@ -152,7 +157,7 @@ def update_plugin(
     force: bool = False,
     scan_decision_cb: Callable[[Any], bool] | None = None,
     carry_user_files: Callable[[Path], list[str]] | None = None,
-    surface_gate: Callable[[dict, Path], None] = lambda _manifest, _staged: None,
+    surface_gate: Callable[[dict, Path], tuple[str, ...] | None] = lambda _manifest, _staged: None,
     scan_notes: list[str] | None = None,
     assume_deps_consent: bool = False,
 ) -> str:
@@ -160,7 +165,8 @@ def update_plugin(
 
     *interactive*: a terminal user is present to consent to newly declared dependencies;
     the dashboard and the gateway's auto-apply pass False and get a refusal instead unless
-    *assume_deps_consent* is True for an already-active plugin (active ``tier: official`` catalog re-pins).
+    *assume_deps_consent* is True for an already-active plugin (active ``tier: official`` catalog re-pins)
+    or the catalog gate returned the explicitly reviewed requirement strings.
     Every update is scanned: *force* accepts a caution verdict (the user already saw it), and
     *scan_decision_cb(result)* may accept one by asking; a dangerous verdict always blocks.
     *carry_user_files(staged)* may merge user-owned state into the staged tree before
@@ -245,7 +251,7 @@ def update_plugin(
                 revision = pc._git_head_revision(staged, pc._resolve_git_executable())
             merged = carry_user_files(staged) if carry_user_files is not None else None
             manifest = pc._read_manifest_for_install(staged)
-            surface_gate(manifest, staged)
+            approved = surface_gate(manifest, staged)
             installed_name = str(manifest.get("name") or target.name)
             if catalog_entry is None and installed_name != target.name:
                 raise pc.PluginOperationError("The updated plugin changed its installed name; reinstall it explicitly.")
@@ -266,6 +272,7 @@ def update_plugin(
             pc._copy_example_files(staged, pc._console())
             _refresh_declared_dependencies(
                 target, staged, manifest, interactive=interactive, assume_deps_consent=assume_deps_consent,
+                approved_dependencies=approved if catalog_entry and approved else (),
             )
             if tree_digest(target) != before:
                 raise pc.PluginOperationError("Plugin files changed while preparing the update; retry.")

@@ -694,6 +694,8 @@ class PluginsManageParams(ProfileParams):
     inspected_sha: str | None = None
     capability_consent: PluginCapabilityConsent | None = None
     accept_capabilities: bool | None = None
+    # For dependency approval, echo the reviewed delta and full pin (inspected_sha) together.
+    approved_delta: dict[str, list[str]] | None = None
     values: dict[str, JsonValue] | None = None
     names: list[str] | None = None
 
