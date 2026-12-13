@@ -53,15 +53,19 @@ def _advertised_tiers(entry: dict[str, Any]) -> frozenset[str] | None:
     return frozenset() if tiers == [] else None
 
 
-# What a custom Responses endpoint publishes per model in its own Codex-shaped catalog: speed tiers and
-# context windows. In memory only, keyed by profile, endpoint and credential identity (a key_cmd's
-# command, never its token), so the gates' frequent calls neither mint a token nor refetch:
-# (expires_at, {slug: tiers}, {lowercased slug: (context_window, max_context_window)}).
+# What a custom Responses endpoint publishes per model in its own Codex-shaped catalog: speed tiers,
+# context windows and Persistent mode. In memory only, keyed by profile, endpoint and credential identity
+# (a key_cmd's command, never its token), so the gates' frequent calls neither mint a token nor refetch:
+# (expires_at, {slug: tiers}, {lowercased slug: (context_window, max_context_window)},
+#  {lowercased slug: (persistent_instructions, persistent_turn_budget)}).
 _RouteWindows = dict[str, tuple[int, int]]
-_route_catalogs: dict[str, tuple[float, dict[str, frozenset[str]], _RouteWindows]] = {}
+_RoutePersistent = dict[str, tuple[str, dict[str, Any]]]
+_route_catalogs: dict[str, tuple[float, dict[str, frozenset[str]], _RouteWindows, _RoutePersistent]] = {}
 _route_lock = threading.Lock()
 _ROUTE_NEGATIVE_TTL = 300
 _KEY_CMD_SOURCES: dict[tuple[str, str], Any] = {}
+# ``providers.<name>.capabilities.persistent_reasoning: false`` withholds Persistent mode on that endpoint.
+RELAY_PERSISTENT_CAPABILITY = "persistent_reasoning"
 
 
 def clear_route_catalogs() -> None:
@@ -83,31 +87,63 @@ def _published_windows(entries: list[Any]) -> _RouteWindows:
             if slug not in disagree and all(type(window) is int and window > 0 for window in pair)}
 
 
-def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[dict[str, frozenset[str]], _RouteWindows, bool]:
-    """``(tiers per slug, windows per slug, answered)`` from the endpoint's ``/models`` catalog;
-    answered is False on failure."""
+def _published_persistent(entries: list[Any]) -> _RoutePersistent:
+    """Each slug's Persistent texts (``_advertised_persistent_messages``), only where its row lists the
+    ``persistent`` level with everything a Persistent turn renders: the instructions, and a budget with
+    its own instructions, a positive ``budget_seconds`` and a deadline template naming ``{{ deadline }}``.
+    None for a slug whose rows disagree, as for windows."""
+    rows: dict[str, Any] = {}
+    disagree = set()
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
+            slug = entry["slug"].strip().lower()
+            instructions, budget = _advertised_persistent_messages(entry)
+            usable = ("persistent" in (_advertised_reasoning_levels(entry) or ()) and bool((instructions or "").strip())
+                      and budget is not None and bool(budget["instructions"].strip()) and budget["budget_seconds"] > 0
+                      and "{{ deadline }}" in budget["deadline_template"])
+            spec = (instructions, budget) if usable else None
+            if rows.setdefault(slug, spec) != spec:
+                disagree.add(slug)
+    return {slug: spec for slug, spec in rows.items() if slug not in disagree and spec is not None}
+
+
+def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[
+        dict[str, frozenset[str]], _RouteWindows, _RoutePersistent, bool]:
+    """``(tiers per slug, windows per slug, Persistent per slug, answered)`` from the endpoint's ``/models``
+    catalog; answered is False on failure."""
     from agent import model_metadata_http
     from agent.model_metadata import fetch_codex_catalog_entries
+    from hermes_cli.urllib_security import url_origin
     headers = {"authorization": f"Bearer {token}"} if token else {}
     headers.update({str(k).lower(): str(v) for k, v in (extra_headers or {}).items()})
+    answered_from: list[str] = []
+
+    def get(url: str) -> Any:
+        response = model_metadata_http.get(url, headers=headers, timeout=(3, 5),
+                                           verify=model_metadata_http.resolve_verify(base))
+        answered_from.append(str(getattr(response, "url", "") or url))
+        return response
     try:
-        entries, status = fetch_codex_catalog_entries(lambda url: model_metadata_http.get(
-            url, headers=headers, timeout=(3, 5), verify=model_metadata_http.resolve_verify(base)), base_url=base)
+        entries, status = fetch_codex_catalog_entries(get, base_url=base)
     except Exception as exc:
         logger.debug("Catalog probe of %s failed: %s", base, type(exc).__name__)
-        return {}, {}, False
+        return {}, {}, {}, False
     catalog = {}
     for entry in entries:
         if isinstance(entry, dict) and isinstance(entry.get("slug"), str):
             tiers = _advertised_tiers(entry)
             if tiers is not None:
                 catalog[entry["slug"].strip()] = tiers
-    return catalog, _published_windows(entries), status == 200
+    # Persistent texts become developer instructions: only from the configured endpoint, never a redirect's.
+    own = all(url_origin(url) == url_origin(base) for url in answered_from)
+    return catalog, _published_windows(entries), _published_persistent(entries) if own else {}, status == 200
 
 
-def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[dict[str, frozenset[str]], _RouteWindows]:
+def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[
+        dict[str, frozenset[str]], _RouteWindows, _RoutePersistent]:
     """The endpoint's catalog, read with *entry*'s own credential and headers. ``fetch=False`` answers
-    with the windows memory holds (none when it holds none): no token is minted and nothing is asked."""
+    with the windows and Persistent texts memory holds (none when it holds none): no token is minted and
+    nothing is asked."""
     from agent.command_token_source import build_command_token_provider, materialize_probe_api_key
     from hermes_constants import hermes_home_key
     base = str(entry["base_url"]).rstrip("/")
@@ -124,24 +160,26 @@ def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[dict[s
     with _route_lock:
         cached = _route_catalogs.get(key)
         if cached and cached[0] > time.monotonic():
-            return cached[1], cached[2]
+            return cached[1], cached[2], cached[3]
     if not fetch:
-        return {}, (cached[2] if cached else {})
+        return {}, (cached[2] if cached else {}), (cached[3] if cached else {})
     if command:  # One token source per profile and command, so its own cache spares re-minting.
         source = _KEY_CMD_SOURCES.setdefault((home, command), build_command_token_provider(command, name))
         token = materialize_probe_api_key(source)
     # A token command that failed leaves no credential: never probe its endpoint without one.
-    tiers, windows, answered = (_fetch_route_catalog(base, token, entry.get("extra_headers"))
-                                if token or not command else ({}, {}, False))
+    tiers, windows, persistent, answered = (_fetch_route_catalog(base, token, entry.get("extra_headers"))
+                                            if token or not command else ({}, {}, {}, False))
     if not answered and cached:
         # A failed refresh is no newer evidence: a running ``-900k`` session keeps its window (a smaller
-        # budget would compact it) until a catalog that answers replaces it. Tiers are never kept.
-        windows = cached[2]
+        # budget would compact it) and a Persistent chat its mode until a catalog that answers replaces
+        # them. Tiers are never kept.
+        windows, persistent = cached[2], cached[3]
     with _route_lock:
         if key not in _route_catalogs and len(_route_catalogs) >= _MAX_CATALOGS:
             del _route_catalogs[min(_route_catalogs, key=lambda k: _route_catalogs[k][0])]
-        _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), tiers, windows)
-    return tiers, windows
+        _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), tiers, windows,
+                                persistent)
+    return tiers, windows, persistent
 
 
 def custom_route_tiers(model: Any, *, provider: Any = None, base_url: Any = None,
@@ -158,7 +196,7 @@ def custom_route_tiers(model: Any, *, provider: Any = None, base_url: Any = None
         entry = custom_provider_speed_catalog_entry(provider, base_url, config=config)
         if entry is None:
             return None
-        catalog, _windows = _route_catalog(entry)
+        catalog = _route_catalog(entry)[0]
         slug = strip_codex_context_variant_suffix(str(model)).strip()
         return catalog.get(slug, next((tiers for key, tiers in catalog.items() if key.lower() == slug.lower()), None))
     except Exception:
@@ -175,6 +213,53 @@ def _route_windows(provider: Any, base_url: Any, config: dict[str, Any] | None, 
     speed = custom_provider_speed_catalog_entry(provider, base_url, config=config) if ask == "listed" else None
     return [_route_catalog(entry, fetch=ask == "all" or (speed is not None and entry == speed))[1]
             for entry in custom_provider_window_entries(provider, base_url, config=config)]
+
+
+def custom_route_persistent_entries(provider: Any, base_url: Any,
+                                    config: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The entries whose own catalogs decide Persistent mode on the custom Responses endpoint behind this
+    route (``custom_provider_window_entries``); none when one of them sets
+    ``capabilities.persistent_reasoning: false``, for the subscription provider, or on any other route.
+    Reads config only. Never raises."""
+    try:
+        from hermes_cli.config_providers import custom_provider_window_entries
+        from hermes_cli.models import normalize_provider
+        if not provider or normalize_provider(provider) == "openai-codex":
+            return []
+        # The generic ``custom`` runtime names no entry: every entry at the URL decides, even one keyed ``custom``.
+        bare = str(provider).strip().lower() == "custom" and bool(base_url)
+        entries = custom_provider_window_entries("" if bare else provider, base_url, config=config)
+        withheld = any((e.get("capabilities") or {}).get(RELAY_PERSISTENT_CAPABILITY) is False for e in entries)
+        return [] if withheld else entries
+    except Exception:
+        logger.debug("custom endpoint Persistent entry lookup failed", exc_info=True)
+        return []
+
+
+def custom_route_persistent(model: Any, *, provider: Any, base_url: Any, config: dict[str, Any] | None = None,
+                            ask: str = "none") -> tuple[str, dict[str, Any]] | None:
+    """``(persistent_instructions, persistent_turn_budget)`` the custom Responses endpoint behind this route
+    publishes for GPT-6.3 Astra *model* (exact slug, only a ``-900k`` suffix stripped), or None. Persistent
+    mode exists there only on this answer: every deciding entry (:func:`custom_route_persistent_entries`)
+    must publish the same usable texts in its own catalog, read with its own credential. *ask* as for
+    :func:`_route_windows`. Never raises."""
+    try:
+        from agent.model_metadata import strip_codex_context_variant_suffix
+        from agent.reasoning_effort import is_gpt63_astra_model
+        from hermes_cli.config_providers import custom_provider_speed_catalog_entry
+        if not is_gpt63_astra_model(str(model or "")):
+            return None
+        entries = custom_route_persistent_entries(provider, base_url, config)
+        if not entries:
+            return None
+        speed = custom_provider_speed_catalog_entry(provider, base_url, config=config) if ask == "listed" else None
+        slug = strip_codex_context_variant_suffix(str(model)).lower()
+        specs = [_route_catalog(e, fetch=ask == "all" or (speed is not None and e == speed))[2].get(slug)
+                 for e in entries]
+        return specs[0] if specs[0] is not None and all(spec == specs[0] for spec in specs) else None
+    except Exception:
+        logger.debug("custom endpoint Persistent lookup failed", exc_info=True)
+        return None
 
 
 def _extended_window(catalogs: list[_RouteWindows], model: Any) -> int | None:
@@ -408,11 +493,15 @@ def _named_route(provider: str, base_url: Any) -> tuple[str, Any, str | None] | 
 
 def persistent_offered(
     model: Any, *, provider: Any = None, base_url: Any = None, access_token: Any = None,
+    config: dict[str, Any] | None = None, listing: bool = False,
 ) -> bool:
     """Whether Persistent reasoning mode is offered for ``model`` on this route (and, on the
     ChatGPT/Codex subscription, not explicitly excluded by this account's Codex catalog). A named
     connection is judged as the runtime it resolves to, so a named official OpenAI Responses route
-    offers it while a chat-completions or relay entry never does."""
+    offers it while a chat-completions entry never does. A custom Responses endpoint offers it only
+    when its own catalog confirms it (:func:`custom_route_persistent`); ``config`` is a caller's config
+    snapshot for that lookup and ``listing`` a picker or level list, which asks the endpoint only where
+    its speed tiers are read anyway."""
     from urllib.parse import urlparse
 
     from agent.reasoning_effort import is_gpt63_astra_model, route_supports_persistent_reasoning
@@ -432,7 +521,8 @@ def persistent_offered(
             return False
         normalized_provider, base_url, api_mode = named
     if not route_supports_persistent_reasoning(normalized_provider, str(model or ""), api_mode, base_url):
-        return False
+        return custom_route_persistent(model, provider=provider or "custom", base_url=base_url, config=config,
+                                       ask="listed" if listing else "all") is not None
     on_codex_sub = normalized_provider == "openai-codex" or (
         (urlparse(str(base_url or "")).hostname or "").lower() == "chatgpt.com"
     )

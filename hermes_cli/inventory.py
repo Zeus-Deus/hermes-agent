@@ -747,7 +747,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
             # The label asks a custom endpoint only where its speed tiers are read anyway; else memory answers.
             if (window := extended_context_window(model, **route, listing=True)):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
-            if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
+            # A custom endpoint's own catalog decides, asked only where its speed tiers are read anyway.
+            if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url"),
+                                                config=metadata_config, listing=True):
                 entry["persistent_reasoning"] = True
             if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.

@@ -188,6 +188,21 @@ def route_supports_persistent_reasoning(
     return False
 
 
+def custom_route_offers_persistent_reasoning(
+    provider: Optional[str], model: Optional[str], api_mode: Optional[str] = None,
+    base_url: Optional[str] = None, *, ask: str = "none",
+) -> bool:
+    """Whether a custom Responses endpoint offers Persistent reasoning mode for ``model``: only when its
+    own catalog lists the level with its texts (``codex_service_tiers.custom_route_persistent``, which
+    also explains ``ask``; the default answers from memory and asks nothing)."""
+    mode = (api_mode or "").strip().lower()
+    if mode and mode not in {"codex_responses", "auto", "hermes", "default"}:
+        return False
+    from agent.codex_service_tiers import custom_route_persistent
+
+    return custom_route_persistent(model, provider=provider or "custom", base_url=base_url, ask=ask) is not None
+
+
 def codex_supported_efforts(model: Optional[str]) -> tuple[str, ...]:
     """Supported effort set for an OpenAI/Codex Responses model."""
     bare = (model or "").strip().lower().rsplit("/", 1)[-1]
@@ -403,7 +418,8 @@ def route_supported_efforts(
     explicit = explicit_route_efforts(provider, model, base_url)
     if explicit:
         return explicit
-    if route_supports_persistent_reasoning(provider, model, api_mode, base_url):
+    if route_supports_persistent_reasoning(provider, model, api_mode, base_url) or (
+            custom_route_offers_persistent_reasoning(provider, model, api_mode, base_url)):
         return (*codex_supported_efforts(model), "persistent")
     return OPENAI_COMPAT_WIRE_EFFORTS
 
