@@ -204,7 +204,7 @@ describe('updateFleetInstall', () => {
 
     await expect(updateFleetInstall(install)).resolves.toEqual({
       kind: 'consent',
-      sha: 'cccccccc',
+      sha: 'c'.repeat(40),
       deltaLines: ['+ tool x']
     })
 

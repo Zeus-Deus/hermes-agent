@@ -32838,6 +32838,24 @@
             "default": null,
             "title": "Accept Capabilities"
           },
+          "approved_delta": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approved Delta"
+          },
           "values": {
             "anyOf": [
               {

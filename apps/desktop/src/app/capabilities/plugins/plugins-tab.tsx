@@ -1455,7 +1455,7 @@ export const PluginsTab = memo(function PluginsTab({
       <FleetUpdateHost
         onApplied={applied => {
           notify({ kind: 'success', message: p.fleet.finished(applied) })
-          void loadAgentPlugins(requestGateway, scope)
+          void rescanAll(requestGateway, scope, owner)
         }}
       />
     </>
