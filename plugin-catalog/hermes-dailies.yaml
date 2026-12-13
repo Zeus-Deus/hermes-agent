@@ -1,0 +1,30 @@
+name: hermes-dailies
+title: Dailies
+repo: https://github.com/Zeus-Deus/hermes-dailies
+sha: 24cc42ca0bb68bc84cf00152105ef29b871d2a5e
+version: "0.2.0"
+description: >-
+  Review images, video and audio from a chat and its subagents in Hermes Desktop.
+  Catch up on new work, compare revisions, bookmark previews and add feedback
+  at a specific spot or time to the chat draft. Disclosure: reads supported local
+  media tool outputs and dedicated export folders, and copies preview bytes and
+  metadata to a profile-local archive. Optional imports use selected files;
+  Match this chat reads assistant media names from the open conversation.
+  Request one pass sends a steering note to a running agent and may consume
+  model tokens. No independent inference, third-party network calls, shell
+  commands, telemetry or stored credentials.
+maintainer: Zeus-Deus
+tier: community
+category: desktop
+docs_url: https://github.com/Zeus-Deus/hermes-dailies
+platforms: [linux]
+screenshots:
+  - https://raw.githubusercontent.com/Zeus-Deus/hermes-dailies/24cc42ca0bb68bc84cf00152105ef29b871d2a5e/docs/screenshots/dailies.png
+known_issues:
+  - Use a recent Hermes Desktop and a local Linux backend. Enable the Desktop component for the same agent after installation.
+  - Uninstalling leaves the local preview archive and bookmarks intact.
+capabilities:
+  provides_tools: [dailies_preview]
+  provides_hooks: [subagent_start, pre_llm_call, post_tool_call, post_llm_call]
+  provides_middleware: []
+  requires_env: []
