@@ -108,13 +108,18 @@ def render_persistent_instructions(template: str, kwargs: dict[str, Any]) -> str
 
 
 def persistent_turn_eligible(agent: Any, model: Any) -> bool:
-    """Direct ChatGPT/Codex OAuth on the official backend with GPT-6.3 Astra (incl. ``-900k``)."""
+    """Direct ChatGPT/Codex OAuth on the official backend with GPT-6.3 Astra (incl. ``-900k``), or a
+    custom Responses endpoint whose own catalog may offer the mode (the transport sends the Persistent
+    effort there only when it does)."""
     from agent.codex_headers import is_official_codex_base_url
     from agent.reasoning_effort import is_gpt63_astra_model
-    return (getattr(agent, "provider", None) == "openai-codex"
-            and getattr(agent, "api_mode", None) == "codex_responses"
-            and is_official_codex_base_url(str(getattr(agent, "base_url", "") or ""))
-            and is_gpt63_astra_model(str(model or "")))
+    if getattr(agent, "api_mode", None) != "codex_responses" or not is_gpt63_astra_model(str(model or "")):
+        return False
+    provider, base_url = getattr(agent, "provider", None), str(getattr(agent, "base_url", "") or "")
+    if provider == "openai-codex":
+        return is_official_codex_base_url(base_url)
+    from agent.codex_service_tiers import custom_route_persistent_entries
+    return bool(custom_route_persistent_entries(provider or "custom", base_url))
 
 
 def _persistent_requested(kwargs: dict[str, Any]) -> bool:
@@ -123,10 +128,17 @@ def _persistent_requested(kwargs: dict[str, Any]) -> bool:
 
 
 def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tuple[Optional[str], Optional[dict]]:
-    from agent.codex_service_tiers import persistent_messages_for_model
+    from agent.codex_service_tiers import custom_route_persistent, persistent_messages_for_model
     token = getattr(agent, "api_key", None)
     found = None
-    if isinstance(token, str) and token:
+    if getattr(agent, "provider", None) != "openai-codex":
+        # A custom Responses endpoint: its own catalog, read with its entry's credential (a ``key_cmd``
+        # entry has no key string here). Texts come from that catalog or not at all, never the bundle.
+        found = custom_route_persistent(model, provider=getattr(agent, "provider", None) or "custom",
+                                        base_url=getattr(agent, "base_url", None), ask="all")
+        if found is None and state.catalog is None:
+            return "", None
+    elif isinstance(token, str) and token:
         try:
             found = persistent_messages_for_model(token, str(getattr(agent, "base_url", "") or ""), model)
         except (ValueError, OSError, RuntimeError):  # reuse the last good account catalog

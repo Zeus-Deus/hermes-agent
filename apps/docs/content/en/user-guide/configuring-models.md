@@ -257,6 +257,8 @@ providers:
 
 The switch then appears in the chat model menu on that provider's models your account is approved for, with the same per-request, per-model and owner-chat checks. Delegated subagents and delegation routes never use it on a relay. Eligibility comes from the official OpenAI Codex catalog, read with this profile's own `openai-codex` OAuth login (`hermes auth add openai-codex`); an API key never reads it. Without that login, or when the catalog can't be read, the switch stays hidden and nothing is sent. The login is used only for that lookup and is never sent to the relay, and the relay's key is never used for it. `hermes doctor` notes a `codex_responses` relay without this capability when your Codex login has Daybreak; it never sets it for you.
 
+<a id="persistent_reasoning"></a>**Persistent on a custom Responses endpoint** — a `transport: codex_responses` entry needs no setting for it. When the endpoint's own `/models` catalog lists the `persistent` reasoning level for GPT-6.3 Astra and publishes its `model_messages.persistent_instructions` and `persistent_turn_budget`, the level is offered there as on the Codex subscription (effort menu, model picker, `/reasoning persistent`) and its requests are sent the same way. The catalog is read with the entry's own credential (`api_key` or `key_cmd`). Where it does not list the level, cannot be read, or entries sharing the URL disagree, the level is not offered and `/reasoning persistent` is refused. Set `capabilities: {persistent_reasoning: false}` on the entry to never offer it there.
+
 For a gateway that resolves a bare model alias only after receiving the
 request, opt the alias into prompt-cache markers with the per-model
 `prompt_caching` capability:

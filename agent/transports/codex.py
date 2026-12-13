@@ -14,7 +14,7 @@ from typing import Any, Callable, Optional
 from agent.reasoning_effort import (
     CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
     XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
-    is_gpt63_astra_model, route_supports_persistent_reasoning,
+    custom_route_offers_persistent_reasoning, is_gpt63_astra_model, route_supports_persistent_reasoning,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -333,7 +333,8 @@ def _persistent_wire_mode(model: str, params: dict[str, Any]) -> Optional[str]:
     """Protocol for an explicit ``reasoning_config.effort == 'persistent'`` on GPT-6.3 Astra:
 
     - ``"codex_oauth"`` on the ChatGPT Codex backend (Codex CLI ``rust-v0.177.3`` maps
-      local ``persistent`` to wire ``reasoning.effort = "disabled"``).
+      local ``persistent`` to wire ``reasoning.effort = "disabled"``), and on a custom Responses
+      endpoint whose own catalog offers the level.
     - ``"responses_api"`` on the public OpenAI Responses API (omits ``reasoning.effort``,
       sets ``reasoning.experimental.persistent.deadline = "24h"``, and attaches ``{"type": "clock"}``).
     - ``None`` on every other model or route (falls through to normal effort clamping).
@@ -347,9 +348,11 @@ def _persistent_wire_mode(model: str, params: dict[str, Any]) -> Optional[str]:
         return None
     base_url = str(params.get("base_url") or "").strip()
     provider = str(params.get("provider") or "").strip().lower()
-    # A provider label alone is not evidence that a custom relay implements this mode.
+    # A provider label alone is not evidence that a custom relay implements this mode; its own
+    # catalog listing the level is, and such an endpoint speaks the Codex protocol.
     if not route_supports_persistent_reasoning(provider, model, "codex_responses", base_url):
-        return None
+        relay = custom_route_offers_persistent_reasoning(provider, model, "codex_responses", base_url, ask="all")
+        return "codex_oauth" if relay else None
     if is_official_codex_base_url(base_url) or (provider == "openai-codex" and not base_url):
         return "codex_oauth"
     if _is_public_openai_responses_origin(base_url) or (provider in {"openai", "openai-api"} and not base_url):
