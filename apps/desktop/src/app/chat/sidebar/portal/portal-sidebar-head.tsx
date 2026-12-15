@@ -1,13 +1,16 @@
 import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 'react'
 
+import { revealTreePane } from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { KbdCombo } from '@/components/ui/kbd'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
+import { useContributions } from '@/contrib'
 import { useI18n } from '@/i18n'
-import { Search } from '@/lib/icons'
+import { Check, ChevronDown, Search } from '@/lib/icons'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $bindings, bindingsFor } from '@/store/keybinds'
@@ -72,6 +75,51 @@ function useFilterInHeader(searchOpen: boolean): boolean {
   return !condensed || (customized && !searchOpen)
 }
 
+/** Use the existing pane registry so a disabled view disappears with its pane. */
+function ChatViewHeading({ title }: { title: string }) {
+  const views = useContributions('panes').filter(pane => {
+    const data = pane.data as
+      | { chatSidebarView?: boolean; placement?: string; dock?: { pane?: string; pos?: string } }
+      | undefined
+    return (
+      pane.id !== 'sessions' &&
+      typeof pane.title === 'string' &&
+      pane.title.trim() &&
+      data?.chatSidebarView === true &&
+      data.placement === 'left' &&
+      data.dock?.pane === 'sessions' &&
+      data.dock.pos === 'center'
+    )
+  })
+  const heading = <span className="portal-sidebar-wordmark">{title}</span>
+
+  if (!views.length) {
+    return heading
+  }
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button className="flex min-w-0 items-center gap-2 [-webkit-app-region:no-drag]" type="button">
+          {heading}
+          <ChevronDown aria-hidden className="shrink-0 text-(--ui-text-secondary)" size={16} />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="min-w-40">
+        <DropdownMenuItem aria-current="true">
+          {title}
+          <Check aria-hidden className="ml-auto" size={16} />
+        </DropdownMenuItem>
+        {views.map(view => (
+          <DropdownMenuItem key={view.id} onSelect={() => revealTreePane(view.id)}>
+            {view.title}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 /** The chats column header (HADESK-265): "Chats" heading (brand lives in the Global Nav Sidebar),
  *  with filter & search controls at the end. */
 export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
@@ -86,9 +134,12 @@ export function PortalSidebarHead({ search }: { search: PortalSidebarSearch }) {
   return (
     <div className="portal-sidebar-head" data-window-drag="">
       <div className="portal-sidebar-brand">
-        <span className="portal-sidebar-wordmark">{t.simplifiedAgents.chats}</span>
+        <ChatViewHeading title={t.simplifiedAgents.chats} />
       </div>
-      <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]" data-slot="portal-sidebar-head-actions">
+      <div
+        className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]"
+        data-slot="portal-sidebar-head-actions"
+      >
         {hasUnread ? (
           <Tip label={t.sidebar.markAllRead}>
             <Button
