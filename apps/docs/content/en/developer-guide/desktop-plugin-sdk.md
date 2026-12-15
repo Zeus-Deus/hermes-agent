@@ -316,6 +316,8 @@ ctx.register({
 })
 ```
 
+To offer an alternative chat list from the redesigned **Chats** heading, register a titled pane with `data: { placement: 'left', dock: { pane: 'sessions', pos: 'center' }, chatSidebarView: true }`. Choosing it reveals that pane, not a new conversation. Your view can return to Chats with `host.revealPane('sessions')`. The heading goes back to plain text when the last eligible pane unregisters. Keep a palette entry for older versions, which ignore this flag.
+
 `placement` is `'main' | 'left' | 'right' | 'top' | 'bottom'`. To land on a
 specific **edge** instead of stacking, add a `dock` gesture — the same thing as
 dragging onto a pane's drop chip:
