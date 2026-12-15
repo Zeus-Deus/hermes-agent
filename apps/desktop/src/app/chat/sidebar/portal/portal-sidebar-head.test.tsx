@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { registry } from '@/contrib'
 import { en } from '@/i18n/en'
 import { setSidebarShowArchived } from '@/store/layout'
 import { setPortalSidebarStyle } from '@/store/portal-sidebar-style'
@@ -24,6 +25,37 @@ function Head() {
     </RootTooltipProvider>
   )
 }
+
+it('offers only opted-in sidebar views and restores the static heading on unload', async () => {
+  const other = registry.register({ area: 'panes', id: 'notes', title: 'Notes', data: { placement: 'left' } })
+  const button = () => screen.queryByRole('button', { name: en.simplifiedAgents.chats })
+  render(<Head />)
+  expect(button()).toBeNull()
+  let dispose = () => {}
+  try {
+    act(() => {
+      dispose = registry.register({
+        area: 'panes',
+        id: 'review:queue',
+        title: 'Review queue',
+        data: { placement: 'left', chatSidebarView: true, dock: { pane: 'sessions', pos: 'center' } }
+      })
+    })
+    const trigger = screen.getByRole('button', { name: en.simplifiedAgents.chats })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    expect(await screen.findByText('Review queue')).toBeTruthy()
+    expect(screen.queryByText('Notes')).toBeNull()
+    act(() => dispose())
+    expect(button()).toBeNull()
+    expect(screen.queryByText('Review queue')).toBeNull()
+    expect(screen.getByText(en.simplifiedAgents.chats)).toBeTruthy()
+  } finally {
+    act(() => {
+      dispose()
+      other()
+    })
+  }
+})
 
 const filterButtons = () => screen.queryAllByRole('button', { name: en.sidebar.filter.filters })
 const inSearchField = (button: HTMLElement) => Boolean(button.closest('.portal-sidebar-search-row'))
