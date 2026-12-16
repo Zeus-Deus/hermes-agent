@@ -1166,3 +1166,54 @@ def test_preflight_accepts_developer_role_and_omitted_instructions():
             "input": [{"role": "system", "content": "bad"}],
             "store": False,
         })
+
+
+@pytest.mark.parametrize(
+    ("call_kwargs", "expected"),
+    [
+        # The ``custom`` profile projects keyed providers' effort to top-level ``reasoning_effort``;
+        # the Responses wire must still carry it (it used to silently fall back to the server default).
+        ({"reasoning_effort": "low"}, {"effort": "low", "summary": "auto"}),
+        ({"reasoning_effort": "none"}, {"effort": "none"}),
+        # Nested ``extra_body.reasoning`` stays authoritative over the top-level shape.
+        ({"reasoning_effort": "low", "extra_body": {"reasoning": {"enabled": True, "effort": "high"}}},
+         {"effort": "high", "summary": "auto"}),
+        # Non-ladder values (Groq's "default") are not a Codex level — leave the server default.
+        ({"reasoning_effort": "default"}, None),
+        ({}, None),
+    ],
+    ids=["top_level_low", "top_level_none", "nested_wins", "unknown_ignored", "absent"],
+)
+def test_auxiliary_adapter_maps_top_level_reasoning_effort(call_kwargs, expected):
+    from agent.auxiliary_client import _CodexCompletionsAdapter
+
+    adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url="https://proxy.example/v1"), "gpt-5.5")
+    resp_kwargs, _, _ = adapter._build_responses_kwargs(
+        {"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi"}], **call_kwargs}
+    )
+    assert resp_kwargs.get("reasoning") == expected
+    assert "reasoning_effort" not in resp_kwargs
+
+
+@pytest.mark.parametrize(
+    ("base_url", "model", "effort", "expected"),
+    [
+        # xAI never takes ``effort: none``; a disabled top-level ask leaves the field off there.
+        ("https://api.x.ai/v1", "grok-4", "none", None),
+        # Chat-era models on api.openai.com reject any ``reasoning`` field (#76255).
+        ("https://api.openai.com/v1", "gpt-4o", "low", None),
+        # ``minimal`` clamps to a listed level, never to ``none``.
+        ("https://proxy.example/v1", "gpt-5.5", "minimal", {"effort": "low", "summary": "auto"}),
+    ],
+    ids=["xai_none_omitted", "openai_chat_model_omitted", "minimal_clamps_to_low"],
+)
+def test_auxiliary_adapter_top_level_effort_respects_route_vocabulary(base_url, model, effort, expected):
+    from agent.auxiliary_client import _CodexCompletionsAdapter
+
+    adapter = _CodexCompletionsAdapter(SimpleNamespace(base_url=base_url), model)
+    resp_kwargs, _, _ = adapter._build_responses_kwargs(
+        {"model": model, "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": effort}
+    )
+    assert resp_kwargs.get("reasoning") == expected
+    if expected is not None:
+        assert resp_kwargs.get("include") == ["reasoning.encrypted_content"]
