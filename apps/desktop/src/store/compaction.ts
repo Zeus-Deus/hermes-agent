@@ -8,10 +8,27 @@ const hasSession = (sessions: Record<string, true>, key: string): boolean => Obj
 
 export const $compactingSessions = atom<Record<string, true>>({})
 
+// When each session's current compaction began (epoch ms). Kept beside the
+// flag rather than in it so the flag's shape — read by the composer and the
+// compact command — stays a plain membership set. The status row times the
+// compaction from here: a summary that starts ten hours into a long turn has
+// been running for seconds, not ten hours.
+const $compactionStartedAt = atom<Record<string, number>>({})
+
 /** Is `sessionId` compacting? Per-session because a transcript may be a tile,
  *  and a tile must never wear the primary chat's compaction state. */
 export function sessionCompacting(sessionId: null | string) {
   return computed($compactingSessions, sessions => hasSession(sessions, keyFor(sessionId)))
+}
+
+/** Epoch ms the session's in-flight compaction began, or undefined when it is
+ *  not compacting. Same per-session scoping as `sessionCompacting`. */
+export function sessionCompactionStartedAt(sessionId: null | string) {
+  return computed([$compactingSessions, $compactionStartedAt], (sessions, startedAt) => {
+    const key = keyFor(sessionId)
+
+    return hasSession(sessions, key) && Object.hasOwn(startedAt, key) ? startedAt[key] : undefined
+  })
 }
 
 export function setSessionCompacting(sessionId: string | null | undefined, active: boolean): void {
@@ -19,10 +36,13 @@ export function setSessionCompacting(sessionId: string | null | undefined, activ
   const sessions = $compactingSessions.get()
 
   if (active) {
+    // A repeated `compacting` frame for the phase already in flight keeps
+    // the original start; the timer must not jump back to zero.
     if (hasSession(sessions, key)) {
       return
     }
 
+    $compactionStartedAt.set({ ...$compactionStartedAt.get(), [key]: Date.now() })
     $compactingSessions.set({ ...sessions, [key]: true })
 
     return
@@ -35,6 +55,10 @@ export function setSessionCompacting(sessionId: string | null | undefined, activ
   const next = { ...sessions }
   delete next[key]
   $compactingSessions.set(next)
+
+  const startedAt = { ...$compactionStartedAt.get() }
+  delete startedAt[key]
+  $compactionStartedAt.set(startedAt)
 }
 
 // A manual /compress whose RPC answers `pending` (#97948) returns before the
