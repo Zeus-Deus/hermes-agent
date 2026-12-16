@@ -28,7 +28,7 @@ from agent.served_model import install_llm_response_hook
 from agent.conversation_compression_deadline import compression_call_clock
 from agent.local_prompt_progress import (
     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
-from agent import auxiliary_call_outcome, auxiliary_error_policy as aux_errors
+from agent import auxiliary_call_outcome, auxiliary_codex_reasoning, auxiliary_error_policy as aux_errors
 from agent.error_classifier import (
     FailoverReason,
     UNSUPPORTED_PARAM_MARKERS,
@@ -1431,7 +1431,8 @@ class _CodexCompletionsAdapter:
             resp_kwargs["timeout"] = timeout
         if isinstance(kwargs.get("extra_headers"), dict) and kwargs["extra_headers"]:
             resp_kwargs["extra_headers"] = dict(kwargs["extra_headers"])
-        resp_kwargs.update(_responses_fields_from_extra_body(kwargs.get("extra_body"), model, host, route, is_xai))
+        resp_kwargs.update(_responses_fields_from_extra_body(auxiliary_codex_reasoning.extra_body_with_requested_reasoning(
+            kwargs.get("extra_body"), kwargs.get("reasoning_effort")), model, host, route, is_xai))
         if wire_tools:
             resp_kwargs["tools"] = wire_tools
         if wire_aliases:
@@ -1446,8 +1447,7 @@ class _CodexCompletionsAdapter:
             # Reuse the Responses transport's single authoritative hash algorithm and session-scope
             # normalization so equivalent static prefixes route to the same cache bucket across modes,
             # without concentrating unrelated sessions into one shared bucket (see #78941).
-            from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key
-            from agent.transports.codex import _default_prompt_cache_retention_for_request
+            from agent.transports.codex import _cache_scope_from_session_id, _content_cache_key, _default_prompt_cache_retention_for_request
             if not is_xai and route.endpoint.prompt_cache_key and "prompt_cache_key" not in resp_kwargs:
                 scope = _cache_scope_from_session_id(
                     _runtime_main_value("cache_scope") or _runtime_main_value("session_id")
