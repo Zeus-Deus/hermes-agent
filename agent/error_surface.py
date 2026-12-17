@@ -242,8 +242,9 @@ def build_error_surface_from_result(result: Any, provider: str = "", model: str 
 
             if is_free_model(model):
                 surface["free_model"] = True
-        if reason == "invalid_provider" and error_text:
-            # The resolver's sentence names the stale provider and where to pick another one.
+        if reason in ("invalid_provider", "persistent_rejected") and error_text:
+            # The resolver's sentence names the stale provider and where to pick another one; a refused
+            # Persistent turn says the level was turned off and to send the message again.
             surface["message"] = error_text
         if surface.get("auth_kind") == "api_key" and result.get("auth_kind") == "oauth":
             # The turn sent a sign-in on an API-keys-tab provider (#158828): offer a re-login.

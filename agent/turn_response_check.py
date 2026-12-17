@@ -13,6 +13,10 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from agent.codex_persistent_turn import (
+    PERSISTENT_REJECTED, refused_persistent_response, refused_persistent_result, refused_response_status,
+    request_accepted,
+)
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
@@ -132,6 +136,19 @@ def check_api_response(
         resp_model = getattr(response, 'model', 'N/A') if response else 'N/A'
         logging.debug(f"API Response received - Model: {resp_model}, Usage: {response.usage if hasattr(response, 'usage') else 'N/A'}")
 
+    # A Persistent request refused in a ``response.failed`` body ends the turn as the HTTP refusal does.
+    if (_refused := refused_persistent_response(agent, response, api_kwargs)) is not None:
+        logger.warning("%sPersistent reasoning refused by the endpoint; turned off: %s", agent.log_prefix, _refused[1])
+        agent._invoke_api_request_error_hook(
+            task_id=effective_task_id, turn_id=turn_id, api_request_id=api_request_id,
+            api_call_count=api_call_count, api_start_time=api_start_time, api_kwargs=api_kwargs,
+            error_type="InvalidAPIResponse", error_message=_refused[1],
+            status_code=refused_response_status(response),
+            retry_count=retry_count, max_retries=max_retries, retryable=False, reason=PERSISTENT_REJECTED,
+        )
+        agent._flush_status_buffer()
+        agent._persist_session(messages, conversation_history)
+        return _verdict("return", refused_persistent_result(_refused, messages, api_call_count))
     response_invalid, error_details = validate_response_shape(agent, response)
     if response_invalid:
         _iv = retry_invalid_response(
@@ -152,6 +169,7 @@ def check_api_response(
             return _verdict(_iv.action, _iv.result)
 
     agent._turn_received_provider_response = True
+    request_accepted(agent)
     # The reasoning this accepted request carried (a one-shot override or an omission included): a
     # voice turn's same-runtime review fork resends it (voice_turn_route.end_voice_turn_route).
     agent._accepted_wire_reasoning = getattr(agent, "_wire_reasoning_config", None)
