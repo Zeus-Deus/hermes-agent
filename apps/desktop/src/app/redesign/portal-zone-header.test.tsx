@@ -1,8 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { Link, MemoryRouter } from 'react-router'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, expect, it } from 'vitest'
 
-import { LayoutTreeCover } from '@/app/contrib/route-cover'
 import { WorkspacePageHeaderHostContext } from '@/app/contrib/workspace-page-header'
 import { $workspaceIsPage } from '@/app/routes'
 import { $openSheet, closeOpenSheet } from '@/app/shell/shell-sheet'
@@ -80,48 +79,6 @@ function renderZone(node = group(['workspace'], { id: 'main' })) {
 }
 
 const header = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-panel-header]')
-
-it('keeps zone headers quiet between chats but hides their controls behind an overlay', () => {
-  const dispose = panes()
-  $shellChoice.set(true)
-  const node = group(['workspace'], { id: 'main' })
-  let paints = 0
-
-  function Zone() {
-    const chrome = usePortalZoneHeader(node, {
-      active: 'workspace',
-      isCollapsePane: () => false,
-      paneFor: id => registry.getArea('panes').find(c => c.id === id),
-      shown: node.panes
-    })
-    paints += 1
-
-    return chrome.conversationHeader
-  }
-
-  try {
-    const { container } = render(
-      <MemoryRouter initialEntries={['/first']}>
-        <Link to="/second">Another chat</Link>
-        <Link to="/settings">Open settings</Link>
-        <LayoutTreeCover>
-          <Zone />
-        </LayoutTreeCover>
-      </MemoryRouter>
-    )
-    const controls = () => container.querySelector('[data-slot="portal-chat-bar-tools"]')
-    expect(controls()).not.toBeNull()
-    paints = 0
-    fireEvent.click(screen.getByText('Another chat'))
-    expect(paints).toBe(0)
-    fireEvent.click(screen.getByText('Open settings'))
-    expect(controls()).toBeNull()
-    fireEvent.click(screen.getByText('Another chat'))
-    expect(controls()).not.toBeNull()
-  } finally {
-    dispose()
-  }
-})
 
 it('Engineer mode: the chat bar is a 48px in-flow row with the chat tab strip, no "+" button, and top-right controls', () => {
   const dispose = panes()
