@@ -137,15 +137,41 @@
   }
 }
 
+/* Skip offscreen shelves without clipping the Portal cards' 24px/16px bleed
+   or the focus ring around them (HADESK-379). Keep the uncontained fallback. */
+:root[data-shell='portal'] .catalog-discovery > section[data-catalog-section] {
+  content-visibility: visible;
+
+  @supports (overflow-clip-margin: 1px) {
+    content-visibility: auto;
+    overflow-clip-margin: calc(var(--page-content-inset) + 8px);
+    contain-intrinsic-block-size: auto 72rem;
+  }
+}
+
 /* The redesign's section heading role (Agent Overview 877, Settings 1036:7481: 15px Medium, the
    column's own left edge), so the catalog's shelves read like every other page's sections. */
-/* Catalog cards sit on the redesign's shared card radius (HADESK-379) and disable paint
-   containment on discovery sections so their 24px/16px horizontal bleed is never clipped. */
-:root[data-shell='portal'] .catalog-discovery > section[data-catalog-section] { content-visibility: visible; }
-:root[data-shell='portal'] :is([data-catalog-card], .catalog-featured-track, .catalog-developer, [data-catalog-skeleton] :is(.catalog-skeleton-hero, .catalog-skeleton-card)) { border-radius: var(--portal-radius-settings-card); }
-:root[data-shell='portal'] .catalog-section-heading { padding-inline: 0; }
-:root[data-shell='portal'] .catalog-section-heading h2 { font-size: var(--portal-type-section-size); font-weight: var(--portal-weight-medium); line-height: 1.1; letter-spacing: 0; }
-:root[data-shell='portal'] .catalog-section-heading p { font-size: var(--portal-type-ui-size); }
+:root[data-shell='portal']
+  :is(
+    [data-catalog-card],
+    .catalog-featured-track,
+    .catalog-developer,
+    [data-catalog-skeleton] :is(.catalog-skeleton-hero, .catalog-skeleton-card)
+  ) {
+  border-radius: var(--portal-radius-settings-card);
+}
+:root[data-shell='portal'] .catalog-section-heading {
+  padding-inline: 0;
+}
+:root[data-shell='portal'] .catalog-section-heading h2 {
+  font-size: var(--portal-type-section-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.1;
+  letter-spacing: 0;
+}
+:root[data-shell='portal'] .catalog-section-heading p {
+  font-size: var(--portal-type-ui-size);
+}
 /* A category page owns the page head (HADESK-387, like Connections' category page): the breadcrumb
    takes the page top band so the H1 lands at 48 (24 compact), its description sits 6px under it,
    and the page's 24px gap follows before the catalog's toolbar. */
@@ -177,10 +203,25 @@
   letter-spacing: 0;
   line-height: var(--portal-settings-section-line);
 }
-:root[data-shell='portal'] .catalog-drilldown-subtitle-divider { color: var(--portal-text-quaternary); }
-:root[data-shell='portal'] [data-catalog-variant='showcase'] .catalog-card-title { font-size: var(--portal-type-section-size); font-weight: var(--portal-weight-medium); line-height: 1.35; }
-:root[data-shell='portal'] :is(.catalog-card-topline, [data-catalog-metadata], [data-catalog-metadata] span) { font-size: var(--portal-type-meta-size); }
-:root[data-shell='portal'] [data-catalog-skeleton] .catalog-skeleton-title { height: var(--portal-type-section-size); margin-block: 0; }
+:root[data-shell='portal'] .catalog-drilldown-subtitle-divider {
+  color: var(--portal-text-quaternary);
+}
+:root[data-shell='portal'] [data-catalog-variant='showcase'] .catalog-card-title {
+  font-size: var(--portal-type-section-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.35;
+}
+/* Preserve the old :is() specificity without matching its descendant branch
+   against every element outside the catalog. */
+:root[data-shell='portal'] div.catalog-card-topline,
+:root[data-shell='portal'] span[data-catalog-metadata],
+:root[data-shell='portal'] [data-catalog-metadata] span {
+  font-size: var(--portal-type-meta-size);
+}
+:root[data-shell='portal'] [data-catalog-skeleton] .catalog-skeleton-title {
+  height: var(--portal-type-section-size);
+  margin-block: 0;
+}
 /* Touch: each dot's hit area (portal-controls.css) reaches the target's height but only half the gap
    to each neighbour, so a tap lands on the dot under the finger, never its neighbour. */
 @media (hover: none), (pointer: coarse) {

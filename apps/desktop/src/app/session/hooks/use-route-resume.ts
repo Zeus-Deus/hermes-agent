@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type MutableRefObject, useEffect, useRef, useState } from 'react'
+import { type MutableRefObject, useEffect, useEffectEvent, useRef, useState } from 'react'
 
 import {
   isNewChatRoute,
@@ -7,6 +7,7 @@ import {
   routePathname,
   routeSessionId,
   routeSessionOwnerFromHash,
+  sessionRoute,
   sessionRouteOwner
 } from '@/app/routes'
 import {
@@ -24,10 +25,11 @@ import {
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-url-sync'
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
-import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
+import { $sessionResumeRequest, type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime, resumeRetryOwner } from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
+import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { useResumeReattach, useResumeStallReattach } from './use-resume-reattach'
 import {
@@ -153,14 +155,14 @@ function reconcileResumeVisit(
   routedSessionId: string | null,
   selectedStoredSessionId: string | null,
   runtimes: Map<string, string>,
-  activeSessionId: string | null
+  activeSessionId: string | null,
+  joined: boolean
 ) {
   const cachedRuntime = routedSessionId ? runtimes.get(routedSessionId) : undefined
   const alreadyActive =
     !ownerChangedOnSamePath &&
     routedSessionId === selectedStoredSessionId &&
-    Boolean(cachedRuntime) &&
-    cachedRuntime === activeSessionId
+    (joined || (Boolean(cachedRuntime) && cachedRuntime === activeSessionId))
 
   // Retire the previous visit on navigation even offline, not on a retry
   // or a same-runtime compression that advances the URL.
@@ -183,6 +185,37 @@ function isPendingResumeRequest(
     sessionResumeRequest?.sessionId === routedSessionId &&
     sessionResumeRequest.sequence > handledSequence
   )
+}
+
+/** Only the plain, explicitly navigated Desktop route can join the click.
+ * Browser URL ownership, secondary windows and history traversal stay with
+ * the router. A cached runtime is a scheduling hint, not proof of ownership:
+ * resumeSession still checks the captured source and transcript provenance. */
+function mainNavigationMatches(request: SessionResumeRequest): boolean {
+  const path = sessionRoute(request.sessionId)
+
+  return window.location.hash === `#${path}` && routeSessionId(path) === request.sessionId
+}
+
+/** A store update may commit while the router still names A. Do not
+ * self-heal back to A, or dispatch B twice while it awaits a gateway. A
+ * subsequent navigation (including a changed owner in the URL) wins. */
+function consumeNavigation(
+  pending: MutableRefObject<SessionResumeRequest | null>,
+  routedSessionId: string | null
+): 'pending' | 'joined' | 'none' {
+  const request = pending.current
+  if (!request || !mainNavigationMatches(request)) {
+    pending.current = null
+    return 'none'
+  }
+
+  if (routedSessionId !== request.sessionId) {
+    return 'pending'
+  }
+
+  pending.current = null
+  return 'joined'
 }
 
 function syncRoutedBrowserUrl(
@@ -445,11 +478,43 @@ export function useRouteResume({
   // never touches this latch, so it can't spuriously trigger the reset).
   const prevResumeExhaustedRef = useRef<string | null>(null)
   const handledResumeRequestRef = useRef(0)
+  const joinedNavigationRef = useRef<SessionResumeRequest | null>(null)
   const popstateTargetRef = useRef<null | PendingPopstate>(null)
   const [popstateTick, setPopstateTick] = useState(0)
   const preservedDraftReconcile = useStore($preservedDraftReconcile)
   const lastReconcileRef = useRef(preservedDraftReconcile)
   const routeOwner = routeOwnerForSession(routedSessionId, locationSearch)
+
+  // The SDK has already moved the hash. Start a warm switch in the same
+  // event instead of committing a loader and an empty dock before resume.
+  const onNavigation = useEffectEvent((request: SessionResumeRequest | null) => {
+    if (
+      !request?.navigation ||
+      !request.ownerRoute ||
+      request.authoritativeSnapshot ||
+      request.sequence <= handledResumeRequestRef.current ||
+      bootResumeRef.current ||
+      creatingSessionRef.current ||
+      currentView !== 'chat' ||
+      gatewayState !== 'open' ||
+      !activeSessionIdRef.current ||
+      !routedSessionId ||
+      selectedStoredSessionIdRef.current !== routedSessionId ||
+      routedSessionId === request.sessionId ||
+      !runtimeIdByStoredSessionIdRef.current.has(request.sessionId) ||
+      isBrowserHostedDesktop() ||
+      secondaryWindowOwnerRoute() ||
+      relayedWindowOwnerRoute() ||
+      !mainNavigationMatches(request)
+    ) {
+      return
+    }
+
+    joinedNavigationRef.current = request
+    handledResumeRequestRef.current = request.sequence
+    dispatchRouteResume(resumeSession, request.sessionId, request, null, true)
+  })
+  useEffect(() => $sessionResumeRequest.listen(request => onNavigation(request)), [])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot browser history traversal target, not an atom mirror
   useEffect(() => {
@@ -479,6 +544,11 @@ export function useRouteResume({
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
+    const navigation = consumeNavigation(joinedNavigationRef, routedSessionId)
+    if (navigation === 'pending') {
+      return
+    }
+
     const traversedHistory = readMatchingPopstateTraversal(popstateTargetRef)
     const currentRouteOwner = routeOwnerForSession(routedSessionId, locationSearch)
     const currentDraftOwner = isNewChatRoute(locationPathname)
@@ -531,7 +601,8 @@ export function useRouteResume({
       routedSessionId,
       selectedStoredSessionIdRef.current,
       runtimeIdByStoredSessionIdRef.current,
-      activeSessionIdRef.current
+      activeSessionIdRef.current,
+      navigation === 'joined'
     )
 
     if (!gatewayOpen) {
@@ -558,23 +629,10 @@ export function useRouteResume({
       // discriminator: it's true while heading into a blank new chat, false when
       // genuinely stranded on a routed session.
       //
-      // Also must NOT fire when create/fork already moved selection + runtime to
-      // a new session B while the router still shows stale A (#66057). That looks
-      // "stuck on A" but resuming A yanks the UI back off the new chat.
-      //
-      // Scope this suppression to an active pending-create hold only. Once
-      // creatingSessionRef drops (route caught up, user left, or the safety
-      // timeout), a lingering A-route / B-selection mismatch must be able to
-      // self-heal via stuckOnRoutedSession — otherwise ChatView stays in its
-      // route/selection loading state forever after a stuck navigate.
-      const selectionMovedAheadOfRoute =
-        creatingSessionRef.current &&
-        Boolean(selectedStoredSessionIdRef.current) &&
-        selectedStoredSessionIdRef.current !== routedSessionId &&
-        Boolean(activeSessionIdRef.current)
-
-      const stuckOnRoutedSession =
-        routedSessionId !== selectedStoredSessionIdRef.current && !freshDraftReady && !selectionMovedAheadOfRoute
+      // The creatingSessionRef gate at dispatch also protects a create/fork
+      // that moved selection to B while the router still shows A (#66057).
+      // Only after that hold drops may a stranded route recover.
+      const stuckOnRoutedSession = routedSessionId !== selectedStoredSessionIdRef.current && !freshDraftReady
 
       // Resume when the route meaningfully changed, the gateway just opened, or
       // we're stranded on a routed session that never loaded. The first two

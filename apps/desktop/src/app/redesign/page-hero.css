@@ -29,9 +29,10 @@
   border-start-end-radius: var(--portal-radius-frame);
 }
 
-/* The content after the hero paints over it: positioned elements paint after in-flow ones, so the
-   stage's following children join it as positioned (relative) boxes. */
-:where(:root[data-shell='portal']) .portal-page-hero ~ :where(*) {
+/* Position the content above the artwork. Keep the sibling check inside the page: otherwise
+   Blink considers every body child a candidate, even in a chat with no hero, and inserting a
+   dialog's focus guard restyles the whole window. :where keeps the sticky bar's precedence. */
+:where(:root[data-shell='portal']) :where([data-overlay-surface]) .portal-page-hero ~ :where(*) {
   position: relative;
 }
 

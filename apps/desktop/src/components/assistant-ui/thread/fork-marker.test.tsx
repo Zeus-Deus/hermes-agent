@@ -265,6 +265,31 @@ describe('resolveBranchForkIndex', () => {
 })
 
 describe('BranchForkMarker inside Portal ThreadMessageList (HADESK-472)', () => {
+  it.each([0, 120])('keeps the landing when branch metadata arrives after the reader moved %i px', async up => {
+    const messages = [makeUserMsg('u1', 'Branch prompt', 210), makeAssistantMsg('a1', 'Branch answer', 220)]
+    const { container } = render(<ThreadHarness messages={messages} sessionId="late-fork" />)
+    const viewport = container.querySelector<HTMLElement>('[data-slot="aui_thread-viewport"]')!
+    const marker = () => viewport.querySelector('[data-slot="branch-fork-marker"]')
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 740 },
+      scrollHeight: { get: () => (marker() ? 3042 : 3000) }
+    })
+    await act(async () => {
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    })
+    viewport.scrollTop = 2260 - up
+    if (up) {
+      fireEvent.wheel(viewport, { deltaY: -up })
+      fireEvent.scroll(viewport)
+    }
+    act(() => {
+      $sessions.set([makeSessionInfo({ _branched_from: 'parent', id: 'late-fork', started_at: 200 })])
+    })
+    expect(marker()).not.toBeNull()
+    // Before the next animation frame or ResizeObserver callback.
+    expect(viewport.scrollTop).toBe(up ? 2260 - up : 2302)
+  })
+
   it('renders exactly one fork marker at the exact boundary and opens the parent chat on click', async () => {
     const parent = makeSessionInfo({
       id: 'parent-chat',

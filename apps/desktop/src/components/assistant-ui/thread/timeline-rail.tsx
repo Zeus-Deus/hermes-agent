@@ -1,9 +1,20 @@
 import './timeline.css'
 
-import { useVirtualizer } from '@tanstack/react-virtual'
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { elementScroll, useVirtualizer } from '@tanstack/react-virtual'
+import {
+  type ComponentProps,
+  type FocusEvent,
+  memo,
+  type PointerEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 
-import { Tip } from '@/components/ui/tooltip'
+import { isKeyboardFocusVisible, Tip } from '@/components/ui/tooltip'
 
 import { timelineBarWidth, type TimelineEntry } from './timeline-data'
 
@@ -20,16 +31,76 @@ interface TimelineTickProps {
   entry: TimelineEntry
   height: number
   index: number
+  jump: RefObject<TimelineRailProps['onJump']>
   onFocusIndex: (index: number) => void
-  onJump: (id: string) => void
   top: number
 }
 
+type PreviewRequest = FocusEvent<HTMLButtonElement> | PointerEvent<HTMLButtonElement>
+
+// The button received the event before its lazy trigger existed. Forward it
+// to the slotted Radix handlers so the root provider owns both delays and
+// dismissal of any other open tip. A controlled, already-open Tip skips both.
+function PreviewAnchor({
+  request,
+  onFocus,
+  onPointerMove,
+  onBlur,
+  onPointerLeave,
+  ...props
+}: ComponentProps<'span'> & { request: PreviewRequest }) {
+  const handlers = useRef({ request, onFocus, onPointerMove, onBlur, onPointerLeave })
+  handlers.current = { request, onFocus, onPointerMove, onBlur, onPointerLeave }
+  useLayoutEffect(() => {
+    if ('pointerType' in request) {
+      handlers.current.onPointerMove?.(request)
+    } else {
+      // React clears currentTarget after the dispatch, before layout effects.
+      handlers.current.onFocus?.({ ...request, currentTarget: request.target })
+    }
+  }, [request])
+
+  // Moving focus onto the hovered tick is not a leave. Close only when the
+  // anchor actually unmounts, not when its input modality changes.
+  useLayoutEffect(
+    () => () => {
+      const current = handlers.current
+
+      if ('pointerType' in current.request) {
+        current.onPointerLeave?.(current.request)
+      } else {
+        current.onBlur?.(current.request)
+      }
+    },
+    []
+  )
+
+  return <span {...props} aria-hidden className="pointer-events-none absolute inset-0" />
+}
+
+function TickPreview({ label, request, dismiss }: { label: string; request: PreviewRequest; dismiss: () => void }) {
+  // Controlled transitions notify the provider synchronously, including the
+  // close during unmount when the pointer leaves a virtualized tick.
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Tip
+      label={label}
+      onOpenChange={next => (next ? setOpen(true) : dismiss())}
+      open={open}
+      placement="right-rail"
+      sideOffset={8}
+      style={TIP_STYLE}
+    >
+      <PreviewAnchor request={request} />
+    </Tip>
+  )
+}
+
 /**
- * One tick and its tooltip. memo() is the point: the active tick moves on every turn the transcript
- * scrolls past, and without a per-tick bail-out each move re-rendered every visible tick and its
- * four tooltip components (the rail's render was the largest app cost of a flick through a long
- * chat). With it a move re-renders the two ticks whose `current` flipped.
+ * A rail can mount two virtual ranges on a switch: the initial estimate, then the active
+ * prompt's range. Keep each tick a plain button until someone requests a preview. The
+ * temporary anchor is INSIDE the button, so showing a tip never replaces the focus target.
  */
 const TimelineTick = memo(function TimelineTick({
   busy,
@@ -37,27 +108,45 @@ const TimelineTick = memo(function TimelineTick({
   entry,
   height,
   index,
+  jump,
   onFocusIndex,
-  onJump,
   top
 }: TimelineTickProps) {
+  const [preview, setPreview] = useState<PreviewRequest | null>(null)
+  const dismiss = () => setPreview(null)
+
   return (
-    <Tip label={entry.preview} placement="right-rail" sideOffset={8} style={TIP_STYLE}>
-      <button
-        aria-busy={busy || undefined}
-        aria-current={current ? 'location' : undefined}
-        aria-label={entry.preview}
-        className="thread-timeline-tick"
-        data-timeline-id={entry.id}
-        data-timeline-index={index}
-        onClick={() => onJump(entry.id)}
-        onFocus={() => onFocusIndex(index)}
-        style={{ top, height }}
-        type="button"
-      >
-        <span aria-hidden data-index={index} data-slot="timeline-bar" />
-      </button>
-    </Tip>
+    <button
+      aria-busy={busy || undefined}
+      aria-current={current ? 'location' : undefined}
+      aria-label={entry.preview}
+      className="thread-timeline-tick"
+      data-timeline-id={entry.id}
+      data-timeline-index={index}
+      onBlur={dismiss}
+      onClick={() => {
+        dismiss()
+        jump.current(entry.id)
+      }}
+      onFocus={event => {
+        onFocusIndex(index)
+        if (isKeyboardFocusVisible(event.currentTarget)) {
+          setPreview(event)
+        }
+      }}
+      onPointerDown={dismiss}
+      onPointerEnter={event => {
+        if (event.pointerType !== 'touch' && !preview) {
+          setPreview(event)
+        }
+      }}
+      onPointerLeave={dismiss}
+      style={{ top, height }}
+      type="button"
+    >
+      <span aria-hidden data-index={index} data-slot="timeline-bar" />
+      {preview && <TickPreview dismiss={dismiss} label={entry.preview} request={preview} />}
+    </button>
   )
 })
 
@@ -106,6 +195,13 @@ const railPitch = (element: HTMLElement, boxWidth: number): number => {
 /** Only the visible slice owns DOM or tooltip instances. Pointer paint is local. */
 export function TimelineRail({ activeIndex, entries, loadingId, onJump }: TimelineRailProps) {
   const root = useRef<HTMLDivElement>(null)
+  // A new history window changes the jump handler, not every tick's preview.
+  // An interrupted render must leave the visible rail targeting its own window.
+  const jump = useRef(onJump)
+  useLayoutEffect(() => {
+    jump.current = onJump
+  }, [onJump])
+
   // What the pointer paint reads, so its callbacks keep one identity while the active tick moves.
   const active = useRef(activeIndex)
   const hover = useRef<number | null>(null)
@@ -121,6 +217,7 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   const frame = useRef(0)
   const focused = useRef(false)
   const pendingFocus = useRef<number | null>(null)
+
   const [pitch, setPitch] = useState(cachedRailPitch > 0 ? cachedRailPitch : 7)
   const pitchRef = useRef(pitch)
   pitchRef.current = pitch
@@ -128,18 +225,6 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   countRef.current = entries.length
   // Pitch the virtualizer's estimates were built with. Starts equal to the first render.
   const measuredPitch = useRef(pitch)
-
-  const virtualizer = useVirtualizer({
-    count: entries.length,
-    estimateSize: () => pitch,
-    getItemKey: index => entries[index].id,
-    getScrollElement: () => root.current,
-    initialRect: { height: 300, width: 48 },
-    overscan: 4
-  })
-
-  const items = virtualizer.getVirtualItems()
-  const visibleKey = `${items[0]?.index}:${items.at(-1)?.index}`
 
   const keepActiveInView = useCallback((index: number, currentPitch: number) => {
     const scroller = root.current
@@ -168,56 +253,55 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
     }
   }, [])
 
-  useLayoutEffect(() => {
-    const element = root.current
-
-    if (!element) {
-      return
-    }
-
-    const applyPitch = (boxWidth: number) => {
-      const next = railPitch(element, boxWidth)
-
-      if (next > 0) {
-        pitchRef.current = next
-        setPitch(next)
+  const virtualizer = useVirtualizer({
+    count: entries.length,
+    estimateSize: () => pitch,
+    getItemKey: index => entries[index].id,
+    getScrollElement: () => root.current,
+    initialRect: { height: 300, width: 48 },
+    // The default observer reads offsetWidth as soon as the rail attaches,
+    // laying out the incoming chat during the switch. Share one measurement
+    // with the active-tick tracker and use the estimate until it arrives.
+    observeElementRect: (instance, notify) => {
+      const element = instance.scrollElement
+      if (!element) {
+        return
       }
-    }
 
-    const observer = new ResizeObserver(entries => {
-      railTop.current = null
-      const rect = entries[0]?.contentRect
-      const boxHeight = rect?.height ?? 0
-      const boxWidth = rect?.width ?? 0
+      const observer = new ResizeObserver(([entry]) => {
+        const { height, width } = entry.contentRect
+        railTop.current = null
+        const first = !viewportHeight.current
+        viewportHeight.current = height
+        notify({ height: Math.round(height), width: Math.round(width) })
 
-      if (boxHeight > 0) {
-        const hadHeight = viewportHeight.current > 0
-        viewportHeight.current = boxHeight
-
-        if (!hadHeight) {
-          keepActiveInView(active.current, pitchRef.current)
+        if (height > 0 && width > 0) {
+          const next = railPitch(element, width)
+          if (next > 0) {
+            setPitch(next)
+          }
+          if (first) {
+            keepActiveInView(active.current, next || pitchRef.current)
+          }
         }
+      })
+
+      observer.observe(element)
+
+      return () => observer.disconnect()
+    },
+    overscan: 4,
+    scrollToFn: (offset, options, instance) => {
+      // TanStack writes its initial offset on attach. Even scrollTo(0)
+      // forces layout. A keyboard Home, unlike that write, has a behavior.
+      if (offset || options.adjustments || options.behavior || viewportHeight.current) {
+        elementScroll(offset, options, instance)
       }
-
-      applyPitch(boxWidth)
-    })
-
-    observer.observe(element)
-
-    if (cachedRailPitch > 0) {
-      setPitch(cachedRailPitch)
-    } else {
-      const initialHeight = element.clientHeight
-
-      if (initialHeight > 0) {
-        viewportHeight.current = initialHeight
-      }
-
-      applyPitch(element.clientWidth)
     }
+  })
 
-    return () => observer.disconnect()
-  }, [keepActiveInView])
+  const items = virtualizer.getVirtualItems()
+  const visibleKey = `${items[0]?.index}:${items.at(-1)?.index}`
 
   // A chat tab switch remounts the rail at the same pitch the estimates already used. measure()
   // drops that cache and notifies, which is a layout pass the switch does not need. A real pitch
@@ -284,6 +368,7 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
 
   const focusIndex = useCallback(
     (index: number) => {
+      pendingFocus.current = null
       focused.current = true
       hover.current = index
       schedule()
@@ -332,6 +417,11 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
       data-slot="thread-timeline-ticks"
       onBlur={event => {
         if (!event.currentTarget.contains(event.relatedTarget)) {
+          // A virtual range moving out from under the focused tick has no
+          // related target. Only a deliberate move elsewhere cancels its handoff.
+          if (event.relatedTarget) {
+            pendingFocus.current = null
+          }
           focused.current = false
           hover.current = null
           schedule()
@@ -349,11 +439,13 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
         }
 
         event.preventDefault()
-        pendingFocus.current = Math.max(0, Math.min(entries.length - 1, next))
-        virtualizer.scrollToIndex(pendingFocus.current, { align: 'auto' })
-        root.current
-          ?.querySelector<HTMLButtonElement>(`[data-timeline-index="${pendingFocus.current}"]`)
-          ?.focus({ preventScroll: true })
+        const destination = Math.max(0, Math.min(entries.length - 1, next))
+        virtualizer.scrollToIndex(destination, { align: 'auto' })
+        const button = root.current?.querySelector<HTMLButtonElement>(`[data-timeline-index="${destination}"]`)
+        // Only a missing tick needs the next range's focus effect. A queued
+        // arrow move would otherwise steal focus back during a later resize.
+        pendingFocus.current = button ? null : destination
+        button?.focus({ preventScroll: true })
       }}
       onPointerLeave={() => {
         pointerY.current = null
@@ -385,9 +477,9 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
             entry={entries[item.index]}
             height={pitch}
             index={item.index}
+            jump={jump}
             key={entries[item.index].id}
             onFocusIndex={focusIndex}
-            onJump={onJump}
             top={item.start}
           />
         ))}

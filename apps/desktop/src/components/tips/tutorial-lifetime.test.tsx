@@ -25,7 +25,7 @@ vi.mock('@/store/session', async () => {
 
   return { $awaitingResponse: atom(false), $busy: atom(false) }
 })
-vi.mock('react-router', () => ({ useNavigate: () => vi.fn() }))
+vi.mock('@/app/stable-navigate', () => ({ useStableNavigate: () => vi.fn() }))
 vi.mock('./local-runtime-update-offer', () => ({ offerLocalRuntimeUpdateTip: () => false }))
 
 import { en } from '@/i18n/en'

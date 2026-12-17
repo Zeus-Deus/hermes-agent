@@ -973,6 +973,41 @@ describe('useSessionStateCache — cross-thread error isolation', () => {
     expect($messages.get().some(message => message.error === 'Out of funds')).toBe(false)
   })
 
+  it('publishes the newly focused running transcript immediately but still batches its stream deltas', () => {
+    let cache!: Cache
+    const surface = (id: string) => <ViewHarness activeSessionId={id} onReady={c => (cache = c)} />
+    const { rerender } = render(surface('thread-A'))
+    const incoming = transcriptForCache('B')
+    const streamed = [...incoming, assistantText('stream', 'new token')]
+
+    act(() => {
+      cache.updateSessionState('thread-A', state => ({ ...state, messages: transcriptForCache('A') }), 'stored-A')
+      cache.updateSessionState('thread-B', state => ({ ...state, busy: true, messages: incoming }), 'stored-B')
+    })
+    expect($messages.get()).toEqual(transcriptForCache('A'))
+    rerender(surface('thread-B'))
+    const running = cache.sessionStateByRuntimeIdRef.current.get('thread-B')!
+    let tick: FrameRequestCallback | undefined
+    const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(callback => {
+      tick = callback
+
+      return 1
+    })
+
+    try {
+      act(() => cache.syncSessionStateToView('thread-B', running))
+      expect($messages.get()).toEqual(incoming)
+      act(() => {
+        cache.updateSessionState('thread-B', state => ({ ...state, messages: streamed }), 'stored-B', true)
+      })
+      expect($messages.get()).toEqual(incoming)
+      act(() => tick?.(0))
+      expect($messages.get()).toEqual(streamed)
+    } finally {
+      frame.mockRestore()
+    }
+  })
+
   it('still preserves a same-session local error a heartbeat dropped', () => {
     $messages.set([])
     let cache!: Cache

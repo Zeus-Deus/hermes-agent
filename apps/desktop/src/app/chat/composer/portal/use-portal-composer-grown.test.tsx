@@ -60,6 +60,22 @@ afterEach(() => {
 })
 
 describe('usePortalComposerGrown', () => {
+  it('does not force layout when a session switch replaces an empty placeholder', async () => {
+    const editor = makeEditor('', LINE)
+    const { result } = mount(editor)
+    const readWidth = vi.fn(() => SINGLE_ROW)
+    Object.defineProperty(editor, 'clientWidth', { configurable: true, get: readWidth })
+
+    await act(async () => {
+      editor.replaceChildren(window.document.createElement('br'))
+    })
+
+    expect(readWidth).not.toHaveBeenCalled()
+    expect(result.current).toBe(false)
+    act(() => typeInto(editor, 'a draft that wraps', LINE * 2))
+    expect(result.current).toBe(true)
+  })
+
   it('expands while the editor would wrap inside the narrow single-row column', () => {
     const editor = makeEditor('a wrapped draft', LINE * 2)
     const { result } = mount(editor)

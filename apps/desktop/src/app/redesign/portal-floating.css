@@ -384,9 +384,11 @@
    not: a short dialog seats its buttons one padding above the edge, as a tall one does. The footer
    may close the body itself or the wrappers that close it (a submit form, its fieldset), which the
    sticky footer rides to the body's floor. A flush body (the model picker's p-0) lays its own
-   footer out and is left alone. */
+   footer out and is left alone. Anchor :has() to a dedicated shell attribute:
+   data-slot alone occurs throughout every transcript, so Blink cannot reject
+   the footer search early on unrelated divs. */
 :root[data-shell='portal']
-  [data-slot='dialog-content']
+  [data-dialog-shell]
   > div:not([class~='p-0']):has(
     > [data-slot='dialog-footer']:last-child,
     > :last-child > [data-slot='dialog-footer']:last-child,
@@ -590,10 +592,10 @@
   /* The body fills the window and lays its blocks in a column, so the footer rests on the floor even
      when the form is short. */
   :root[data-shell='portal']
-    [data-slot='dialog-content']
+    [data-dialog-shell]
     > div:not([class~='p-0']):has(> [data-slot='dialog-footer'], > :last-child > [data-slot='dialog-footer']),
   :root[data-shell='portal']
-    [data-slot='dialog-content']
+    [data-dialog-shell]
     > div:not([class~='p-0'])
     > :last-child:has(> [data-slot='dialog-footer']) {
     display: flex;

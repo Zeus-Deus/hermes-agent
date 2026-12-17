@@ -93,13 +93,16 @@ afterEach(() => {
 it('does no overlay work until a registration appears and releases the maximum reserve on removal', async () => {
   render(pane('a'))
   const bounds = screen.getByTestId('a').firstElementChild as HTMLElement
+  const highlightsEnabled = () => screen.getByTestId('a').hasAttribute('data-chat-overlay-active')
   expect(screen.getByTestId('a').querySelector('[data-slot="chat-overlay"]')).toBeNull()
+  expect(highlightsEnabled()).toBe(false)
   act(() => {
     remove.push(registry.register({ id: 'probe', area: CHAT_OVERLAY_AREA, render: Probe }))
   })
   await screen.findByText('a:520')
   const clearance = () => bounds.style.getPropertyValue('--chat-overlay-clearance')
   expect(clearance()).toBe('32px')
+  expect(highlightsEnabled()).toBe(true)
   function Larger() {
     useChatOverlay(999)
     return null
@@ -110,8 +113,10 @@ it('does no overlay work until a registration appears and releases the maximum r
   expect(clearance()).toBe('120px')
   act(() => remove.pop()!())
   expect(clearance()).toBe('32px')
+  expect(highlightsEnabled()).toBe(true)
   act(() => remove.pop()!())
   expect(clearance()).toBe('')
+  expect(highlightsEnabled()).toBe(false)
   expect(screen.queryByText('a:520')).toBeNull()
 })
 

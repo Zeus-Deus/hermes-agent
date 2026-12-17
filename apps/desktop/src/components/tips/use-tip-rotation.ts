@@ -21,9 +21,9 @@
  */
 
 import { useEffect } from 'react'
-import { useNavigate } from 'react-router'
 
 import { SETTINGS_ROUTE } from '@/app/routes'
+import { useStableNavigate } from '@/app/stable-navigate'
 import type { Translations } from '@/i18n/types'
 import { resolveTipAnchor } from '@/lib/tips/anchor'
 import { TIP_CATALOG } from '@/lib/tips/catalog'
@@ -71,7 +71,9 @@ export function appIsQuiet(lastTypedAt: number): boolean {
 
 /** Drive the ambient rotation for as long as the host is mounted. */
 export function useTipRotation(copy: Translations['tips']) {
-  const navigate = useNavigate()
+  // A route change isn't a new launch. Keep the countdown and typing grace
+  // intact instead of checking the model pill in every navigation commit.
+  const navigate = useStableNavigate()
 
   useEffect(() => {
     checkTutorialLifetime()
@@ -94,19 +96,9 @@ export function useTipRotation(copy: Translations['tips']) {
     }
 
     // Engine updates use the first quiet chat moment, independently of the tutorial clock.
-    const offerUpdate = () => {
-      if (
-        !$localModelsEnabled.get() ||
-        !$tipsEnabled.get() ||
-        $activeTip.get() ||
-        !appIsQuiet(lastTypedAt) ||
-        !resolveTipAnchor(document, ['[data-tour="model-pill"]'])
-      ) {
-        return false
-      }
-
-      return offerLocalRuntimeUpdateTip(copy, openLocalModels)
-    }
+    const canOfferUpdate = () =>
+      !$activeTip.get() && appIsQuiet(lastTypedAt) && Boolean(resolveTipAnchor(document, ['[data-tour="model-pill"]']))
+    const offerUpdate = () => offerLocalRuntimeUpdateTip(copy, openLocalModels, canOfferUpdate)
 
     const offer = () => {
       checkTutorialLifetime()

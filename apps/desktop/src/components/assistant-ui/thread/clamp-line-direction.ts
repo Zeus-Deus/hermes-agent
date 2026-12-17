@@ -77,7 +77,7 @@ export function firstLineDirection(text: Element | null): LineDirection {
 
 /** Stamps the first line's direction on the clamp (`data-clamp-dir`), so the compact one-line
  *  clamp fades at the end of that line, not of the UI's (styles.css). Written straight to the
- *  element like the clamp's `--human-msg-full`, so a prompt costs no extra render. It restamps
+ *  element so a prompt costs no extra render. It restamps
  *  after every render: a layout switch (touch <-> mouse) remounts the clamp under the same ref,
  *  and the walk reads only the first line. */
 export function useClampLineDirection(innerRef: RefObject<HTMLElement | null>) {

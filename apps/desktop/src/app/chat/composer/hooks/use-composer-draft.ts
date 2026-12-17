@@ -233,7 +233,12 @@ export function useComposerDraft({
 
       const editor = editorRef.current
 
-      if (editor) {
+      // Scope changes commonly restore an empty draft over an empty editor
+      // (possibly with its placeholder <br>). Setting the selection here steals
+      // it from other controls and forces layout of the departing transcript.
+      if (editor && preserveFocusedCaret && !next && !composerPlainText(editor)) {
+        editor.dataset.empty = ''
+      } else if (editor) {
         // A durable-scope rekey can repaint the SAME unsent draft while this
         // editor remains the browser's active element and another composer
         // temporarily owns the focus-routing bus. Preserve that native caret
@@ -509,7 +514,12 @@ export function useComposerDraft({
       })
     }
 
-    attachmentScope.$attachments.set(cloneAttachments(attachments))
+    // Swapping two fileless drafts must not schedule another synchronous
+    // composer render. Keep explicit submit/clear notifications unchanged.
+    if (attachments.length || attachmentScope.$attachments.get().length) {
+      attachmentScope.$attachments.set(cloneAttachments(attachments))
+    }
+
     paintDraft(text, false, preserveFocusedCaret)
   }
 

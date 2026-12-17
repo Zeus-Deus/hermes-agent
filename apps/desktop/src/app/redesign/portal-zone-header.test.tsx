@@ -338,6 +338,7 @@ it('keeps a visible chat switcher in Simple mode for stacked group chat tabs and
     expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
     expect(screen.getByRole('tab', { name: /Design Team/ })).toBeTruthy()
     expect(header(container)).not.toBeNull()
+    expect(header(container)?.closest('[data-tree-group]')?.getAttribute('data-zone-kind')).toBe('session-tile')
     expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
     expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
 

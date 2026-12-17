@@ -96,13 +96,17 @@ describe('syncRepositoryIncrementally', () => {
     expect(result.map(item => item.id)).toEqual(['a', 'b'])
   })
 
-  it('rebuilds cleanly when a disjoint transcript is swapped in', () => {
-    const runtime = runtimeWith(chain([message('old-1', 'one'), message('old-2', 'two')]))
+  it('swaps disjoint transcripts without pruning the outgoing branch one message at a time', () => {
+    const runtime = runtimeWith(chain(Array.from({ length: 200 }, (_, i) => message(`old-${i}`, 'old'))))
+    const repository = (runtime as unknown as { repository: MessageRepository }).repository
+    const prune = vi.spyOn(repository, 'deleteMessage')
 
     const next = chain([message('new-1', 'alpha'), message('new-2', 'beta')])
     const result = syncRepositoryIncrementally(runtime, exported(next))
 
     expect(result.map(item => item.id)).toEqual(['new-1', 'new-2'])
+    expect(repository.export().messages.map(item => item.message.id)).toEqual(['new-1', 'new-2'])
+    expect(prune).not.toHaveBeenCalled()
   })
 
   it('re-parents a message when its branch parent changes', () => {

@@ -1,5 +1,3 @@
-import { useLocation } from 'react-router'
-
 import { type ChatNoticeOwner, useFreeTierChatOwner } from './free-tier-composer'
 import { routeOwnerForPrimarySession, type SessionRouteOwner } from './route-session-state'
 
@@ -20,9 +18,9 @@ export interface ChatNoticeSurfaceOwner extends ChatNoticeOwner {
 export function useFreeTierChatSurface(
   isPrimary: boolean,
   selectedSessionId: null | string,
-  surfaceConnectionId: null | string | undefined
+  surfaceConnectionId: null | string | undefined,
+  location: { pathname: string; search: string }
 ): ChatNoticeSurfaceOwner {
-  const location = useLocation()
   const routeOwner = routeOwnerForPrimarySession(isPrimary, selectedSessionId, location)
   const owner = useFreeTierChatOwner(selectedSessionId, routeOwner?.connectionId ?? surfaceConnectionId)
 

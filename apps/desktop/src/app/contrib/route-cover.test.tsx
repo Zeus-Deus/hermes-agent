@@ -1,8 +1,12 @@
 import { act, cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, useNavigate } from 'react-router'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, onTestFinished } from 'vitest'
 
+import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { group } from '@/components/pane-shell/tree/model'
+import { registry } from '@/contrib/registry'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { KeptChatRoutes, LayoutTreeCover } from './route-cover'
 
@@ -33,6 +37,54 @@ function Shell() {
 }
 
 const composer = () => screen.getByLabelText('Composer')
+
+it('keeps zone headers quiet between chats but hides their controls behind an overlay', () => {
+  const previous = $shellChoice.get()
+  const dispose = registry.register({
+    area: 'panes',
+    id: 'workspace',
+    title: 'My chat',
+    data: { placement: 'main' },
+    render: () => null
+  })
+  onTestFinished(() => {
+    dispose()
+    $shellChoice.set(previous)
+  })
+  $shellChoice.set(true)
+  const node = group(['workspace'], { id: 'main' })
+  let paints = 0
+
+  function Zone() {
+    const chrome = usePortalZoneHeader(node, {
+      active: 'workspace',
+      isCollapsePane: () => false,
+      paneFor: id => registry.getArea('panes').find(c => c.id === id),
+      shown: node.panes
+    })
+    paints += 1
+
+    return chrome.conversationHeader
+  }
+
+  const { container } = render(
+    <MemoryRouter initialEntries={['/first']}>
+      <Navigator />
+      <LayoutTreeCover>
+        <Zone />
+      </LayoutTreeCover>
+    </MemoryRouter>
+  )
+  const controls = () => container.querySelector('[data-slot="portal-chat-bar-tools"]')
+  expect(controls()).not.toBeNull()
+  paints = 0
+  act(() => go('/second'))
+  expect(paints).toBe(0)
+  act(() => go('/settings'))
+  expect(controls()).toBeNull()
+  act(() => go('/second'))
+  expect(controls()).not.toBeNull()
+})
 
 /** Opening a cover makes the chat inert, which blurs it in a browser (jsdom only marks it). */
 function leaveChatFor(to: string) {

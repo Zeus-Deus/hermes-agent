@@ -124,12 +124,15 @@ interface ComposerStatusStackProps {
  * every session-scoped status — subagents, background tasks, queue — grouped by
  * type and separated by light dividers. Collapses to nothing when empty.
  */
-export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStatusStackProps) {
+export function ComposerStatusStack({ onSubmit, queue, sessionId: runtimeId }: ComposerStatusStackProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const view = useSessionView()
-  const binding = useStatusBinding(sessionId)
+  const binding = useStatusBinding(runtimeId)
   const { actionSessionId, displaySessionId, durableId, storedSessionId } = binding
+  // The route can already be B while the runtime still belongs to A. Use the
+  // same ownership gate for the entire tray (previews, billing, polling too).
+  const sessionId = actionSessionId
   const interfaceMode = useStore($interfaceMode)
   const shown = useMemo(() => shownInMode(interfaceMode), [interfaceMode])
   // Subscribe to THIS session's slice only; both maps churn on other
@@ -163,7 +166,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const groupShown = useMemo(() => (type: StatusGroup['type']) => shown(GROUP_TIER[type]), [shown])
 
   const tasks = useSimpleTasks({
-    actionSessionId,
+    actionSessionId: sessionId,
     allGroups,
     durableId,
     groupShown,
@@ -201,8 +204,8 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.
   const visiblePreviews = previews.filter(item => hasRunningBackground || !isLocalhostPreview(item.target))
 
-  const onDismissStatus = actionSessionId ? (id: string) => dismissBackgroundProcess(actionSessionId, id) : undefined
-  const onStopStatus = actionSessionId ? (id: string) => void stopBackgroundProcess(actionSessionId, id) : undefined
+  const onDismissStatus = sessionId ? (id: string) => dismissBackgroundProcess(sessionId, id) : undefined
+  const onStopStatus = sessionId ? (id: string) => void stopBackgroundProcess(sessionId, id) : undefined
 
   const openAgents = () => navigate(AGENTS_ROUTE)
 
@@ -271,7 +274,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
           <SeededSubagentSection
             defaultCollapsed={!tasks.expanded}
             durableId={durableId}
-            runtimeBelongsToRoute={Boolean(actionSessionId)}
+            runtimeBelongsToRoute={Boolean(sessionId)}
             seeded={seededSubagents}
             sessionId={sessionId}
             summary={subagentSummary}
@@ -301,7 +304,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         >
           {group.items.map(item => (
             <StatusItemRow
-              interactive={Boolean(actionSessionId)}
+              interactive={Boolean(sessionId)}
               item={item}
               key={item.id}
               onDismiss={onDismissStatus}

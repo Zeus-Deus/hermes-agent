@@ -3,7 +3,7 @@ import { closestCenter, DndContext, type DragEndEvent, type DragMoveEvent, type 
 import { arrayMove, SortableContext, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { atom } from 'nanostores'
 import type * as React from 'react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 
 import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 
@@ -277,28 +277,29 @@ export function ReorderableList({
 
 export function useSortableBindings(id: string) {
   const { attributes, isDragging, listeners, setNodeRef, transform, transition } = useSortable({ id })
-  // The FULL handle (role/tabIndex + dnd-kit's keyboard and pointer
-  // activators) belongs on the grabber only. Row shells forward just
-  // `onPointerDown` from it: a keyboard activator on a container makes every
-  // focused descendant control (the ⋯ menu button) arm a drag on Space, and
-  // an armed KeyboardSensor then eats Space/Enter window-wide — the rename
-  // dialog swallowed spaces (#83617).
-  const dragHandleProps: React.HTMLAttributes<HTMLElement> = { ...attributes, ...listeners }
+  // The sortable context wakes every binding on insertion. Don't forward
+  // dnd-kit's one-frame zero-duration transition to stationary siblings.
+  const y = transform?.y
+  const motion = isDragging || (y === undefined && transition === 'transform 0ms linear') ? undefined : transition
 
-  return {
-    dragging: isDragging,
-    dragHandleProps,
-    ref: setNodeRef,
-    reorderable: true as const,
-    style: {
-      // Uniform vertical list: only ever translate on Y. Ignoring x and the
-      // scaleX/scaleY that CSS.Transform.toString would emit keeps a dragged
-      // group/row from drifting sideways or morphing its size mid-drag.
-      transform: transform ? `translate3d(0px, ${transform.y}px, 0)` : undefined,
-      transition: isDragging ? undefined : transition,
-      willChange: isDragging ? 'transform' : undefined
+  return useMemo(() => {
+    // The full handle belongs on the grabber only. Forward just onPointerDown
+    // on a row shell: otherwise Space in its menu arms a keyboard drag (#83617).
+    const dragHandleProps: React.HTMLAttributes<HTMLElement> = { ...attributes, ...listeners }
+
+    return {
+      dragging: isDragging,
+      dragHandleProps,
+      ref: setNodeRef,
+      reorderable: true as const,
+      style: {
+        // Uniform vertical list: don't let a row drift sideways or scale mid-drag.
+        transform: y === undefined ? undefined : `translate3d(0px, ${y}px, 0)`,
+        transition: motion,
+        willChange: isDragging ? 'transform' : undefined
+      }
     }
-  }
+  }, [attributes, isDragging, listeners, motion, setNodeRef, y])
 }
 
 /**

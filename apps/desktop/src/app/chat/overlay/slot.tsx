@@ -50,6 +50,12 @@ function Layer({ elements, items, session }: Omit<LayerProps, 'host' | 'anchor'>
   const measure = useCallback(() => setGeometry(measureOverlay(bounds, dock, input)), [bounds, dock, input])
   useResizeObserver(measure, { current: bounds }, { current: dock }, { current: input })
   useLayoutEffect(() => {
+    // Nothing outside this pane can contribute ranges to its text effects.
+    elements.surface.setAttribute('data-chat-overlay-active', '')
+
+    return () => elements.surface.removeAttribute('data-chat-overlay-active')
+  }, [elements.surface])
+  useLayoutEffect(() => {
     const observer = new MutationObserver(measure)
     observer.observe(dock, { attributeFilter: ['data-thread-scrolled-up'] })
     observer.observe(elements.surface, { attributeFilter: ['data-chat-empty-owned', 'data-chat-landing'] })

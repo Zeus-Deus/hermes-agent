@@ -244,6 +244,36 @@ interface PaneTabLabelProps extends React.ComponentProps<'button'> {
  *  "overflow" on a label that fully fits. */
 const LABEL_OVERFLOW_EPSILON = 2
 
+/** A rename or weight change can move the text without resizing its box.
+ *  Re-arm the initial resize delivery instead of forcing the entire incoming
+ *  transcript through layout in each mutation microtask. The browser coalesces
+ *  deliveries before paint and skips offscreen tabs until they're laid out. */
+function observeOverflow(element: HTMLElement, measure: () => void, tab?: Element | null) {
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+  const requestMeasurement = () => {
+    if (!resize) {
+      measure()
+
+      return
+    }
+
+    resize.disconnect()
+    resize.observe(element)
+  }
+
+  requestMeasurement()
+  const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(requestMeasurement)
+  mutations?.observe(element, { characterData: true, childList: true, subtree: true })
+  if (tab) {
+    mutations?.observe(tab, { attributes: true, attributeFilter: ['data-active'] })
+  }
+
+  return () => {
+    resize?.disconnect()
+    mutations?.disconnect()
+  }
+}
+
 /** True while the label's text is clipped on either axis — the same test
  *  `OverflowTip` makes. A strip reads the `data-truncated` attribute it drives
  *  to fade a clipped title's trailing edge; a title that fits stays opaque.
@@ -264,34 +294,30 @@ function useLabelTruncated(): { setLabel: (node: HTMLSpanElement | null) => void
       return
     }
 
+    let live = true
+    let watchedFonts = false
     const measure = () => {
       const next =
         label.scrollWidth - label.clientWidth > LABEL_OVERFLOW_EPSILON ||
         label.scrollHeight - label.clientHeight > LABEL_OVERFLOW_EPSILON
       setTruncated(current => (current === next ? current : next))
+
+      // Wait until the label has a box. An already resolved fonts.ready at
+      // mount forced a separate layout for every offscreen, skipped tab.
+      if (!watchedFonts) {
+        watchedFonts = true
+        const fonts = label.ownerDocument.fonts
+        if (fonts?.status === 'loading') {
+          void fonts.ready.then(() => live && measure())
+        }
+      }
     }
 
-    measure()
-
-    // The tab resizes on a sash drag, a window resize or a split that narrows
-    // the strip; a rename swaps the text under a same-size box.
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
-    resize?.observe(label)
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
-    mutations?.observe(label, { characterData: true, childList: true, subtree: true })
-    const tab = label.closest("[role='tab']")
-    if (tab) {
-      mutations?.observe(tab, { attributes: true, attributeFilter: ['data-active'] })
-    }
-
-    let live = true
-    const fonts = typeof document === 'undefined' ? undefined : document.fonts
-    void fonts?.ready.then(() => live && measure())
+    const disconnect = observeOverflow(label, measure, label.closest("[role='tab']"))
 
     return () => {
       live = false
-      resize?.disconnect()
-      mutations?.disconnect()
+      disconnect()
     }
   }, [label])
 

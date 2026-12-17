@@ -77,6 +77,13 @@
     margin-block-end: var(--portal-workspace-inset-bottom);
   }
 
+  /* The full-window image scrim intercepts every press above this isolated stacking context.
+     Keep the frame's inherited hit testing stable instead of restyling the transcript and tab
+     strip twice. This must not apply to menus without a scrim, or to the compact layout. */
+  :root[data-shell='portal'][data-media-lightbox] body[data-scroll-locked] .portal-workspace-frame {
+    pointer-events: auto;
+  }
+
   :root[data-shell='portal'] [data-slot='layout-cover']:has(+ [data-slot='developer-rail']) {
     margin-inline-end: 0;
   }
@@ -1259,12 +1266,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    Overview is pinned (`data-pinned-tab`) so it never shows ×. */
 :root[data-shell='portal']
   [data-tree-group]:is(
-    [data-zone-pane='portal-overview'],
-    [data-zone-pane^='preview-tile'],
-    [data-zone-pane^='plugin-workspace:hermes-bots:screen:'],
-    [data-zone-pane='files'],
-    [data-zone-pane='review'],
-    [data-zone-pane='terminal']
+    [data-zone-kind='portal-overview'],
+    [data-zone-kind^='preview-tile'],
+    [data-zone-kind^='plugin-workspace:hermes-bots:screen:'],
+    [data-zone-kind='files'],
+    [data-zone-kind='review'],
+    [data-zone-kind='terminal']
   )
   > [data-panel-header] {
   & [data-slot='pane-tab'] {
@@ -1333,12 +1340,29 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: 1;
 }
 
-/* Chat tabs in Engineer mode: fixed-width 160px shrinking to ~100px, no chat icon, hover/focus × (Figma E3/N1). */
-:root[data-shell='portal'] [data-tree-group][data-zone-pane='workspace'] > [data-panel-header] [role='tab'] {
+/* A session tile uses the same track as the primary chat. Otherwise selecting
+   the first tile resizes every tab to its title and moves the next hit target. */
+:root[data-shell='portal']
+  [data-tree-group]:is([data-zone-kind='workspace'], [data-zone-kind='session-tile'])
+  > [data-panel-header]
+  [role='tab'] {
   flex: 0 1 11rem;
   min-inline-size: 5rem;
   max-inline-size: 11rem;
 }
+
+/* These tracks are sized by the strip, never by their contents. Leave the tab
+   itself in layout for scrolling, keyboard navigation and drag hit testing,
+   but skip offscreen avatars and labels. Compact tabs size to their face. */
+:root[data-shell='portal']
+  [data-tree-group]:is([data-zone-kind='workspace'], [data-zone-kind='session-tile'])
+  > [data-panel-header]
+  [data-zone-tabstrip]
+  [role='tab'][data-tree-tab^='session-tile:']:not([data-vertical]):not(:has(.chat-agent-tab-avatar[data-compact])) {
+  content-visibility: auto;
+  overflow-clip-margin: 4px;
+}
+
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'][data-closeable]:focus-visible [data-slot='pane-tab-close'] {
   opacity: 1;
   pointer-events: auto;
@@ -1674,7 +1698,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    They rest on top of the docked composer when there is one (the chat's primary composer names
    itself the anchor; landing's centred composer does not), else 16px off the window floor. */
 :root[data-shell='portal']
-  [data-zone-pane='workspace']
+  [data-zone-kind='workspace']
   [data-chat-surface]:not([data-chat-landing='true'])
   [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
   anchor-name: --portal-toast-floor;
@@ -2101,13 +2125,13 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
   text-transform: none;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :first-child {
   display: inline;
   flex-grow: 0;
   container-type: normal;
 }
 
-:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :not([aria-hidden]) > * {
+:root[data-shell='portal'] [data-slot='bot_chat_empty'] .wordmark > :first-child > * {
   display: inline;
   inline-size: auto;
   font-size: inherit;

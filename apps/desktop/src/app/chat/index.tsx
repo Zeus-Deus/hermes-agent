@@ -9,7 +9,12 @@ import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/u
 import { sessionShouldHaveTranscript } from '@/app/session/hooks/use-session-actions/utils'
 import { Thread } from '@/components/assistant-ui/thread'
 import { BranchTipProvider } from '@/components/assistant-ui/thread/branch-tip'
-import { TranscriptWindowProvider } from '@/components/assistant-ui/thread/transcript-window'
+import {
+  matchesTranscriptOwner,
+  type TranscriptOwner,
+  TranscriptWindowProvider,
+  usePaintedOwner
+} from '@/components/assistant-ui/thread/transcript-window'
 import { FreePlanLimitProvider, useFreePlanLimitOwner } from '@/components/assistant-ui/thread/use-free-plan-limit'
 import { Backdrop } from '@/components/Backdrop'
 import { ChatIdentityChip } from '@/components/chat-identity-chip'
@@ -31,7 +36,6 @@ import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile } from
 import { $profileSwitchFailure } from '@/store/profile-switch-state'
 import {
   $connection,
-  $contextSuggestions,
   $freshDraftKey,
   $freshDraftReady,
   $gatewayState,
@@ -164,6 +168,10 @@ function composerSessionKey(queueKey: null | string | undefined, runtimeId: null
 }
 
 
+function chatThreadKey(storedId: string | null, runtimeId: string | null, fallback = 'new') {
+  return storedId || runtimeId || fallback
+}
+
 /**
  * The view's $messages, live only while this surface is the VISIBLE tab.
  *
@@ -177,10 +185,13 @@ function composerSessionKey(queueKey: null | string | undefined, runtimeId: null
  * An external-store read, like every other atom the shell reads: copied through `setState` it committed one lane
  * after `$messagesEmpty` and the route did, so a switch painted a frame that was done loading and had no messages.
  */
-function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled = true): ChatMessage[] {
-  const visible = usePaneVisible()
-  const live = visible && enabled
-  const heldRef = useRef<ChatMessage[] | null>(null)
+function useMessagesWhileVisible(
+  $messages: ReadableAtom<ChatMessage[]>,
+  owner: TranscriptOwner,
+  enabled: boolean
+): ChatMessage[] {
+  const live = usePaneVisible() && enabled
+  const heldRef = useRef<{ messages: ChatMessage[]; owner: TranscriptOwner } | null>(null)
 
   const subscribe = useCallback(
     (onChange: () => void) => (live ? $messages.listen(onChange) : () => undefined),
@@ -189,11 +200,13 @@ function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled
 
   const read = useCallback(() => {
     if (live || heldRef.current === null) {
-      heldRef.current = $messages.get()
+      heldRef.current = { messages: $messages.get(), owner }
     }
 
-    return heldRef.current
-  }, [$messages, live])
+    // The primary route may move while a page covers it. Never re-tag the
+    // previous chat's held rows as belonging to the new destination.
+    return matchesTranscriptOwner(owner, heldRef.current.owner) ? heldRef.current.messages : NO_MESSAGES
+  }, [$messages, live, owner])
 
   return useSyncExternalStore(subscribe, read)
 }
@@ -223,6 +236,70 @@ function usePaintedMessages(
   }, [latestUser, messages, routeKey])
 }
 
+function useTranscriptScope(
+  runtimeId: string | null,
+  storedId: string | null,
+  routeOwner: ChatRuntimeBoundaryProps['routeOwner'],
+  suppressMessages: boolean
+) {
+  const connection = useStore($connection)
+  const activeProfile = useStore($activeGatewayProfile)
+  const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
+
+  const hintedOwner = storedId
+    ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
+    : undefined
+
+  // The route is the user's own navigation: when it names the session this
+  // surface is mounting, its owner outranks list rows and hints. A chat opened
+  // from another profile keeps the active gateway profile, and its row may not
+  // be in the loaded page yet (or at all, for a hidden chat), so without this
+  // the composer would keep naming the previously selected profile.
+  const { connectionId: ownerConnection, profile: ownerProfile } = chatOwnerRoute(routeOwner, hintedOwner)
+
+  // A main-pane chat can keep the active profile while belonging to another
+  // agent. Publish that chat's owner as a matched pair for naming and voice
+  // playback; a tile's scope already names its owner and is kept as is.
+  const parentScope = useComposerScope()
+  const resumedOwner = useResumedChatOwner(runtimeId, storedId)
+  const composerScope = useChatAgentScope(
+    storedId,
+    parentScope,
+    { connectionId: ownerConnection, profile: ownerProfile },
+    routeOwner ? undefined : resumedOwner
+  )
+  // Only an explicit tile or route owner pins reads. A display name inferred
+  // from the list must not override the route captured during hydration.
+  const readConnection = parentScope.profile ? parentScope.connectionId : ownerConnection
+  const readProfile = parentScope.profile || ownerProfile
+  const tailProfile = useMemo(
+    () => (readProfile ? { connectionId: readConnection, profile: readProfile } : undefined),
+    [readConnection, readProfile]
+  )
+
+  const owner = useMemo(
+    () => ({
+      connectionId: composerScope.connectionId || ownerConnection || connectionId,
+      profile: composerScope.profile || activeProfile,
+      runtimeId,
+      storedId,
+      suppressed: suppressMessages
+    }),
+    [
+      composerScope.connectionId,
+      composerScope.profile,
+      ownerConnection,
+      connectionId,
+      activeProfile,
+      runtimeId,
+      storedId,
+      suppressMessages
+    ]
+  )
+
+  return { activeProfile, composerScope, connectionId, owner, tailProfile }
+}
+
 /**
  * Owns the $messages subscription and the assistant-ui external-store runtime.
  *
@@ -248,37 +325,11 @@ export function ChatRuntimeBoundary({
   const view = useSessionView()
   const runtimeId = useStore(view.$runtimeId)
   const storedId = useStore(view.$storedId)
-  const connection = useStore($connection)
-  const activeProfile = useStore($activeGatewayProfile)
-  const connectionId = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
-
-  const hintedOwner = storedId
-    ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
-    : undefined
-
-  // The route is the user's own navigation: when it names the session this
-  // surface is mounting, its owner outranks list rows and hints. A chat opened
-  // from another profile keeps the active gateway profile, and its row may not
-  // be in the loaded page yet (or at all, for a hidden chat), so without this
-  // the composer would keep naming the previously selected profile.
-  const { connectionId: ownerConnection, profile: ownerProfile } = chatOwnerRoute(routeOwner, hintedOwner)
-
-  const tailProfile = useMemo(
-    () => (ownerProfile ? { connectionId: ownerConnection, profile: ownerProfile } : undefined),
-    [ownerConnection, ownerProfile]
-  )
-
-  // A main-pane chat can keep the active profile while belonging to another
-  // agent. Publish that chat's owner as a matched pair for naming and voice
-  // playback; a tile's scope already names its owner and is kept as is.
-  const parentScope = useComposerScope()
-  const resumedOwner = useResumedChatOwner(runtimeId, storedId)
-
-  const chatScope = useChatAgentScope(
+  const { activeProfile, composerScope: chatScope, connectionId, owner, tailProfile } = useTranscriptScope(
+    runtimeId,
     storedId,
-    parentScope,
-    { connectionId: ownerConnection, profile: ownerProfile },
-    routeOwner ? undefined : resumedOwner
+    routeOwner,
+    suppressMessages
   )
 
   const composerScope = useMemo(
@@ -295,7 +346,7 @@ export function ChatRuntimeBoundary({
 
   // History is a static display page. The live store continues streaming but
   // no delta subscribes/reconverts this historical runtime until return.
-  const storeMessages = useMessagesWhileVisible(view.$messages, !history.page)
+  const storeMessages = useMessagesWhileVisible(view.$messages, owner, !history.page)
   const messages = suppressMessages ? NO_MESSAGES : storeMessages
   // The live tail's newest stored row names the chat's current segment; a history page never does.
   const branchTip = useMemo(() => transcriptTipSession(messages), [messages])
@@ -309,11 +360,6 @@ export function ChatRuntimeBoundary({
   // re-index, no runtime-repository rebuild, no per-row re-parse/re-highlight
   // (#95595). Bounded internally (oldest session evicted).
   const windowStateRef = useRef(new Map<string, SessionWindowMemo>())
-  // The memo below intentionally skips `runtimeId` in its deps (a switch
-  // always changes the messages array too, which re-runs it), so the current
-  // value must come from a ref rather than the stale render closure.
-  const runtimeIdRef = useRef(runtimeId)
-  runtimeIdRef.current = runtimeId
 
   // Reset the window on session swap during RENDER, so a large expand from the
   // previous chat can't leak into the next one's first paint (#55191). The
@@ -327,18 +373,19 @@ export function ChatRuntimeBoundary({
   const { messages: windowedMessages, windowed } = useMemo(() => {
     const next = advanceSessionTranscriptWindow(
       windowStateRef.current,
-      // Draft state has no runtime id yet; a single shared slot is fine there
-      // (mirrors the old single-slot behaviour for the no-runtime case).
-      runtimeIdRef.current ?? '',
+      // Binding can keep the warm array by reference. Index its cut under
+      // the bound runtime too, so Show earlier can find the local page.
+      runtimeId ?? '',
       messages,
       windowPages
     )
 
     return next.window
-  }, [messages, windowPages])
+  }, [messages, runtimeId, windowPages])
 
   const currentMessages = history.page?.messages ?? windowedMessages
   const paintedMessages = usePaintedMessages(currentMessages, messages, runtimeId)
+  const paintedOwner = usePaintedOwner(owner, paintedMessages, view.kind === 'primary')
   // Release the store's paged-through history (persisted rows older than the
   // window) instead of retaining it for the window's lifetime (#77311). A
   // static history page is not the live store, and neither is a suppressed
@@ -369,7 +416,7 @@ export function ChatRuntimeBoundary({
       }
 
       // The materialized window hides older store rows: reveal them, no I/O.
-      if (windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed) {
+      if (windowStateRef.current.get(runtimeId ?? '')?.state.window.windowed) {
         beforePrepend?.()
         setWindowPages(pages => pages + 1)
 
@@ -441,6 +488,8 @@ export function ChatRuntimeBoundary({
   const access = transcriptAccess(isHistorical, readOnly, busy)
   const transcriptWindow = useMemo(
     () => ({
+      owner: paintedOwner,
+      readScope: tailProfile ?? null,
       olderAvailable,
       expandWindow,
       expandNewerWindow: revealNewer,
@@ -453,6 +502,8 @@ export function ChatRuntimeBoundary({
       newerAvailable
     }),
     [
+      paintedOwner,
+      tailProfile,
       expandWindow,
       olderAvailable,
       revealNewer,
@@ -465,6 +516,9 @@ export function ChatRuntimeBoundary({
   )
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
+    // This key travels with the repository, not ahead of it with the route.
+    // ThreadMessageList uses it to reject rows still owned by the last chat.
+    extras: paintedOwner,
     messageRepository: runtimeMessageRepository,
     isRunning: access.running,
     isDisabled: access.disabled,
@@ -510,10 +564,11 @@ function ClassicComposerHeartField() {
 // useCallback at the call sites) memo() lets the whole chat shell skip those.
 export const ChatView = memo(function ChatView(props: ChatViewProps) {
   const composerSurfaceId = useId()
+  const view = useSessionView()
 
   return (
     <ComposerSurfaceProvider value={composerSurfaceId}>
-      <ChatViewContent {...props} />
+      {view.kind === 'primary' ? <RoutedChat {...props} /> : <ChatViewContent {...props} />}
     </ComposerSurfaceProvider>
   )
 })
@@ -530,7 +585,26 @@ function sessionHasHistory(sessions: ReturnType<typeof $sessions.get>, id: null 
   return Boolean(id && sessions.some(row => sessionMatchesStoredId(row, id) && sessionShouldHaveTranscript(row)))
 }
 
+// Subscribing inside ChatViewContent wakes every retained tile on every navigation.
+function RoutedChat(props: ChatViewProps) {
+  const { pathname, search } = useLocation()
+
+  return <ChatViewContent {...props} pathname={pathname} search={search} />
+}
+
+// Profile picks re-home the primary workspace. Other panes have their own
+// send targets and must not subscribe to a switch indicator they never show.
+function PrimarySwitchIndicator() {
+  const syncing = useStore($hydrationSyncProfile)
+  const failure = useStore($profileSwitchFailure)
+  const target = useSwitchSendTarget()
+
+  return <ChatSwitchIndicator failure={failure} syncing={syncing} target={target} />
+}
+
 const ChatViewContent = memo(function ChatViewContent({
+  pathname = '',
+  search = '',
   className,
   gateway,
   modelOptionsOwnerConnectionId,
@@ -560,8 +634,7 @@ const ChatViewContent = memo(function ChatViewContent({
   onDismissError,
   resumeError,
   resumePending
-}: ChatViewProps) {
-  const location = useLocation()
+}: ChatViewProps & { pathname?: string; search?: string }) {
   // The view this surface renders: the primary route-driven session (global
   // atoms) or a tile's session slice — same component either way.
   const view = useSessionView()
@@ -591,23 +664,22 @@ const ChatViewContent = memo(function ChatViewContent({
   const awaitingResponse = useStore(view.$awaitingResponse)
   const busy = useStore(view.$busy)
   const activeGatewayProfile = useStore($activeGatewayProfile)
-  const contextSuggestions = useStore($contextSuggestions)
+
   // Per-session (SessionView) reads — a tile IS its session, so these come
   // from the view slice, not the global atoms (which track the primary only).
   const currentCwd = useStore(view.$cwd)
   const currentModel = useStore(view.$model)
   const currentProvider = useStore(view.$provider)
-  const freshDraftReady = useStore($freshDraftReady)
-  const freshDraftKey = useStore($freshDraftKey)
+  const freshDraftReady = useStoreSelector($freshDraftReady, ready => isPrimary && ready)
+  // A tile has its own durable draft key, even before its first send. Rotating
+  // the primary draft must not repaint the composers in every kept tab.
+  const freshDraftKey = useStoreSelector($freshDraftKey, key => (isPrimary || !selectedSessionId ? key : undefined))
   const gatewayState = useStore($gatewayState)
-  const gatewaySwapTarget = useStore($gatewaySwapTarget)
-  const hydrationSyncProfile = useStore($hydrationSyncProfile)
-  const profileSwitchFailure = useStore($profileSwitchFailure)
-  const switchTarget = useSwitchSendTarget()
+  const contextSwitching = useStoreSelector($gatewaySwapTarget, target => isPrimary && Boolean(target))
   const gatewayOpen = gatewayState === 'open'
-  const introPersonality = useStore($introPersonality)
-  const introSeed = useStore($introSeed)
-  const introSplash = useStore($introSplash)
+  const introPersonality = useStoreSelector($introPersonality, personality => (isPrimary ? personality : undefined))
+  const introSeed = useStoreSelector($introSeed, seed => (isPrimary ? seed : undefined))
+  const introSplash = useStoreSelector($introSplash, enabled => isPrimary && enabled)
   // PERF: ChatView must not subscribe to the view's $messages — the atom is
   // replaced on every streaming delta flush (~30×/s) and a subscription here
   // re-renders the entire chat shell (header, chat bar, thread wrapper) per
@@ -626,11 +698,11 @@ const ChatViewContent = memo(function ChatViewContent({
   // its own selection directly.
   const queueSessionKey = useMemo(() => {
     const effectiveSelectedSessionId = isPrimary
-      ? primaryRouteSelectedSessionId(location.pathname, selectedSessionId)
+      ? primaryRouteSelectedSessionId(pathname, selectedSessionId)
       : selectedSessionId
 
     return resolveComposerSessionKey(effectiveSelectedSessionId, sessions)
-  }, [isPrimary, location.pathname, selectedSessionId, sessions])
+  }, [isPrimary, pathname, selectedSessionId, sessions])
 
   // When the tip row arrives after compression, migrate any tip-keyed stash onto
   // the durable lineage key before the composer remounts onto that key.
@@ -648,7 +720,7 @@ const ChatViewContent = memo(function ChatViewContent({
   }, [activeSessionId, onCancel, queueSessionKey])
 
   // A tile IS its session — no route involved, never "mismatched".
-  const routedSessionId = isPrimary ? routeSessionId(location.pathname) : selectedSessionId
+  const routedSessionId = isPrimary ? routeSessionId(pathname) : selectedSessionId
   const isRoutedSessionView = Boolean(routedSessionId)
 
   // The URL points at a session the store hasn't loaded yet (sidebar / cmd-K /
@@ -658,7 +730,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const routeSessionMismatch = isPrimary
     ? isRouteSessionMismatch(routedSessionId, selectedSessionId, sessions, {
         activeRuntimeId: activeSessionId,
-        contextSwitching: Boolean(gatewaySwapTarget),
+        contextSwitching,
         messagesEmpty,
         transcriptStoredSessionId
       })
@@ -683,7 +755,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const landing = useChatLanding(introShown, introHoldsThread, setupChat, introPersonality, introSeed)
   const composerLanding = useComposerLanding(landing.centered, isPrimary, composerScope.target, gatewayOpen)
 
-  const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId)
+  const chatOwner = useFreeTierChatSurface(isPrimary, selectedSessionId, composerScope.connectionId, { pathname, search })
   const { ownerConnectionId, readOnly: readOnlyByFreeTier, routeOwner, writable } = chatOwner
   const awaitingBinding = awaitingRuntime(resumePending, isRoutedSessionView, routeSessionMismatch, messagesEmpty, activeSessionId)
   const connection = useChatConnectionStatus({
@@ -715,12 +787,12 @@ const ChatViewContent = memo(function ChatViewContent({
   const showChatBar = useShowChatBar({ resumeExhausted: connection.blocksFullPane })
   const awaitingInput = useStore(composerScope.$awaitingInput)
 
-  const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
+  const pendingRoute = isRoutedSessionView ? pathname : undefined
+  const threadKey = chatThreadKey(selectedSessionId, activeSessionId, pendingRoute)
 
   const chatBarState = useChatBarState({
     activeGatewayProfile,
     activeSessionId,
-    contextSuggestions,
     currentModel,
     currentProvider,
     gateway,
@@ -770,12 +842,8 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
-      {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
-          flow above the thread — never over it — and primary-only: a switch
-          re-homes the primary surface; a tile keeps showing its own session. */}
-      {isPrimary && (
-        <ChatSwitchIndicator failure={profileSwitchFailure} syncing={hydrationSyncProfile} target={switchTarget} />
-      )}
+      {/* Keep switch status in flow above the thread, never over it. */}
+      {isPrimary && <PrimarySwitchIndicator />}
 
       {/* Mounted for the primary AND every tile, each scoped to its own session
           so a tiled/background session's blocking prompt surfaces instead of

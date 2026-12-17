@@ -1,3 +1,5 @@
+import { threadScrollDistanceFromBottom, type ThreadScrollMetrics, type ThreadScrollState } from '@/store/thread-scroll'
+
 /**
  * `data-session-switching` — the supported hook for styling a chat switch.
  *
@@ -26,6 +28,42 @@ export const SESSION_SWITCHING_ATTRIBUTE = 'data-session-switching'
 export const SESSION_SWITCHING_SAFETY_MS = 500
 
 const holders = new WeakMap<Element, Set<symbol>>()
+
+/** A click can leave a zero-length DOM selection in ordinary transcript
+ *  text. Blink keeps searching the inert tree for a visible caret on every
+ *  layout and hit test. Drop only that obsolete point, never a selection
+ *  being copied or a caret in an editor (including inline message edits). */
+export function releaseHiddenTranscriptCaret(viewport: HTMLElement): void {
+  const selection = viewport.ownerDocument.getSelection()
+  const anchor = selection?.anchorNode
+
+  // In Chromium isCollapsed can flush layout of the newly inert pane. Most
+  // switches have no caret here at all (it belongs to the composer).
+  if (!anchor || !viewport.contains(anchor)) {
+    return
+  }
+
+  const element = anchor instanceof Element ? anchor : anchor.parentElement
+
+  if (!element?.closest('input, textarea, [contenteditable]') && selection.isCollapsed) {
+    selection.removeAllRanges()
+  }
+}
+
+/** A returning first page can already be exactly where the reader left it.
+ *  Avoid blanking and restyling the whole transcript for a no-op bottom pin.
+ *  Keep the settle loop for late growth and any independent loading hold.
+ *  `position` is the viewport as the restore found it, before its target is
+ *  applied: the caller reads once, applies, and only then takes the hold. */
+export function scrollRestoreNeedsMask(
+  position: ThreadScrollMetrics,
+  remembered: ThreadScrollState | undefined,
+  settledReveal: boolean
+): boolean {
+  const returningAtBottom = remembered ? remembered.kind === 'bottom' : settledReveal
+
+  return !(returningAtBottom && position.clientHeight > 0 && threadScrollDistanceFromBottom(position) <= 1)
+}
 
 /** Mark the chat surface containing `from` as switching; returns the release. */
 export function holdSessionSwitching(from: HTMLElement | null): () => void {

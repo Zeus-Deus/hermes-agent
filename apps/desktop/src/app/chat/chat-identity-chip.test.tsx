@@ -11,7 +11,6 @@ import {
   $activeSessionId,
   $awaitingResponse,
   $busy,
-  $contextSuggestions,
   $currentCwd,
   $currentModel,
   $currentProvider,
@@ -109,7 +108,6 @@ describe('floating chat identity chip', () => {
     $activeSessionId.set('runtime-regular')
     $awaitingResponse.set(false)
     $busy.set(false)
-    $contextSuggestions.set([])
     $currentCwd.set('/work')
     $currentModel.set('test-model')
     $currentProvider.set('test-provider')
@@ -127,7 +125,6 @@ describe('floating chat identity chip', () => {
     $activeSessionId.set(null)
     $busy.set(false)
     $awaitingResponse.set(false)
-    $contextSuggestions.set([])
     $currentCwd.set('')
     $currentModel.set('')
     $currentProvider.set('')

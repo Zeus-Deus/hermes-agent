@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { openSession } from '@/app/open-session'
 import { ConfirmHost } from '@/components/confirm-host'
-import { $narrowViewport } from '@/components/pane-shell/tree/store'
+import { $narrowViewport, treeTabCloseTargets } from '@/components/pane-shell/tree/store'
 import type { SessionInfo } from '@/hermes'
 import { $confirmRequest } from '@/store/confirm'
 import { notify } from '@/store/notifications'
@@ -71,7 +71,7 @@ vi.mock('@/components/pane-shell/tree/store', async importOriginal => {
     closeAllTreeTabs: vi.fn(),
     closeOtherTreeTabs: vi.fn(),
     closeTreeTabsToRight: vi.fn(),
-    treeTabCloseTargets: vi.fn(() => null)
+    treeTabCloseTargets: vi.fn(() => ({ all: 0, others: 0, right: 0 }))
   }
 })
 vi.mock('@/hermes', () => ({
@@ -267,6 +267,25 @@ describe('SessionActionsMenu', () => {
     })
     expect(contextItem.getAttribute('aria-disabled')).toBe('true')
     expect(within(contextItem).getByText('Already open')).toBeTruthy()
+  })
+
+  it('reads close targets on opening the menu, not when each background tab renders', async () => {
+    const targets = vi.mocked(treeTabCloseTargets)
+    targets.mockClear()
+    render(
+      <SessionContextMenu sessionId="s1" surface="tab" tabPaneId="pane-1" title="My session">
+        <button type="button">First tab</button>
+      </SessionContextMenu>
+    )
+    expect(targets).not.toHaveBeenCalled()
+
+    // The order changed while the menu was closed: there's now a sibling on the left only.
+    targets.mockReturnValueOnce({ all: 2, others: 1, right: 0 })
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'First tab' }))
+    const right = await screen.findByRole('menuitem', { name: 'Close to the right' })
+    expect(targets).toHaveBeenCalledWith('pane-1')
+    expect(right.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByRole('menuitem', { name: 'Close others' }).getAttribute('aria-disabled')).not.toBe('true')
   })
 
   it('omits Open in new tab entirely from a tab surface menu', async () => {

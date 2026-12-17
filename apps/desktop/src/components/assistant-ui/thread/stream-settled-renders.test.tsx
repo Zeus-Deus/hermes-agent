@@ -9,16 +9,27 @@
 // (`useMessageReactions`, called once per root render) and the text part
 // (`useMessagePartText`, read by every rendered text part).
 import type * as assistantUiModule from '@assistant-ui/react'
-import { AssistantRuntimeProvider, type ThreadMessage } from '@assistant-ui/react'
+import { AssistantRuntimeProvider, type ThreadMessage, useAssistantRuntime } from '@assistant-ui/react'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { Profiler } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useRuntimeMessageRepository } from '@/app/chat/runtime-repository'
 import type * as messageReactionsModule from '@/components/assistant-ui/thread/use-message-reactions'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
+import * as weights from '@/lib/render-weight'
 
-import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
+import {
+  assistantMessage,
+  stubThreadEnvironment,
+  stubThreadViewportSize,
+  ThreadRuntime,
+  userMessage
+} from '../test-utils'
+
+import * as rowKeys from './row-keys'
+import * as work from './turn-work-fold'
 
 import { Thread } from '.'
 
@@ -66,6 +77,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
 })
 
 const text = (id: string, role: ChatMessage['role'], body: string, pending = false): ChatMessage => ({
@@ -170,6 +182,69 @@ function sum(map: Map<string, number>, ids: readonly string[]) {
 }
 
 describe('streaming into a settled transcript', () => {
+  it('never drops the pending response between a send and its first token', async () => {
+    const root = globalThis.document.createElement('div')
+    globalThis.document.body.append(root)
+    const messages = [text('prompt', 'user', 'question')]
+    const counts: number[] = []
+    const replyCount = () => root.querySelectorAll('[data-role="assistant"]').length
+    const view = (rows: ChatMessage[]) => (
+      <Profiler id="reply" onRender={() => counts.push(replyCount())}>
+        <Harness busy messages={rows} />
+      </Profiler>
+    )
+
+    const { rerender } = render(view(messages), { container: root })
+    await waitFor(() => expect(replyCount()).toBe(1))
+    counts.length = 0
+
+    // Dropping the optimistic row for one commit clamps scrollTop to the
+    // shorter page. Chrome then delivers a scroll-up after the reply grows.
+    rerender(view([...messages, text('actual', 'assistant', 'first token', true)]))
+    await waitFor(() => expect(root.textContent).toContain('first token'))
+    expect(counts.length).toBeGreaterThan(0)
+    expect(counts.filter(count => count !== 1)).toEqual([])
+  })
+
+  it('does not rescan the transcript for composer-only updates, but still sees a replacement', async () => {
+    let runtime!: NonNullable<ReturnType<typeof useAssistantRuntime>>
+    function Observe() {
+      runtime = useAssistantRuntime()!
+      return null
+    }
+
+    const identity = vi.spyOn(rowKeys, 'transcriptIdentitySignature')
+    const weight = vi.spyOn(weights, 'messagePaintWeight')
+    const receipts = vi.spyOn(rowKeys, 'receiptRows')
+    const fold = vi.spyOn(work, 'turnWorkRow')
+    const prompt = userMessage()
+    const surface = (reply: ThreadMessage) => (
+      <ThreadRuntime messages={[prompt, reply]}>
+        <Observe />
+        <Thread />
+      </ThreadRuntime>
+    )
+    const { findByText, rerender } = render(surface(assistantMessage()))
+    await findByText('done')
+    const scans = [identity, weight, receipts, fold]
+    for (const scan of scans) {
+      expect(scan).toHaveBeenCalled()
+      scan.mockClear()
+    }
+
+    for (const draft of ['a', 'ab', 'abc']) {
+      await act(async () => runtime.thread.composer.setText(draft))
+    }
+    expect(runtime.thread.composer.getState().text).toBe('abc')
+    expect(scans.map(scan => scan.mock.calls.length)).toEqual([0, 0, 0, 0])
+
+    rerender(surface({ ...assistantMessage(), content: [{ type: 'text', text: 'updated reply' }] }))
+    await findByText('updated reply')
+    for (const scan of scans) {
+      expect(scan).toHaveBeenCalled()
+    }
+  })
+
   it('does not re-render settled messages per streamed chunk', async () => {
     const settled = history()
     const settledIds = settled.map(m => m.id)

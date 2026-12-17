@@ -8,10 +8,12 @@ import { $backgroundStatusBySession, $statusItemsBySession } from '@/store/compo
 import { $durableStatusItemsByStoredSession } from '@/store/composer-status-durable'
 import { resetDurableStatusCache } from '@/store/composer-status-durable'
 import { $liveWorkRoster, setLiveWorkRosterRoutes, setLiveWorkRosterSource } from '@/store/live-work-roster'
+import { $previewStatusBySession } from '@/store/preview-status'
 import { setSelectedStoredSessionId, setSessions } from '@/store/session'
+import { $sessionControlBySession } from '@/store/session-control'
 import { $sessionStates } from '@/store/session-states'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
-import { $todosBySession } from '@/store/todos'
+import { $retainedTodosBySession, $todosBySession } from '@/store/todos'
 
 import { ComposerStatusStack } from './index'
 
@@ -40,12 +42,16 @@ const running = (id: string, title: string) => ({
   type: 'background' as const
 })
 
-function renderStack(sessionId: null | string) {
-  return render(
+function stack(sessionId: null | string) {
+  return (
     <MemoryRouter initialEntries={[`/${STORED}`]}>
       <ComposerStatusStack queue={null} sessionId={sessionId} />
     </MemoryRouter>
   )
+}
+
+function renderStack(sessionId: null | string) {
+  return render(stack(sessionId))
 }
 
 beforeEach(() => {
@@ -65,6 +71,9 @@ afterEach(() => {
   cleanup()
   resetDurableStatusCache()
   $backgroundStatusBySession.set({})
+  $previewStatusBySession.set({})
+  $retainedTodosBySession.set({})
+  $sessionControlBySession.set({})
   $sessionStates.set({})
   $subagentsBySession.set({})
   $todosBySession.set({})
@@ -135,6 +144,29 @@ describe('ComposerStatusStack durable projection', () => {
 
     fireEvent.click(screen.getByText('killed task'))
     expect(openAgentTerminal).not.toHaveBeenCalled()
+  })
+
+  it('never mounts the outgoing checklist, artifact or controls under the incoming route', () => {
+    setSelectedStoredSessionId('outgoing')
+    $sessionStates.set({ a: boundState('outgoing'), b: boundState(STORED) })
+    $retainedTodosBySession.set({ a: [{ content: 'Old task', id: 'check', status: 'completed' }] })
+    $previewStatusBySession.set({
+      a: [{ cwd: '/old', id: 'old', label: 'old.html', target: '/old/old.html' }],
+      b: [{ cwd: '/new', id: 'new', label: 'new.html', target: '/new/new.html' }]
+    })
+    $sessionControlBySession.set({
+      a: { capability: 'supported', error: 'Old control error', loading: false, pendingAction: null, snapshot: null }
+    })
+
+    // The URL changes first, then the selected stored id, then the runtime.
+    const view = renderStack('a')
+    expect(view.container.querySelector('[data-slot="composer-status-stack"]')).toBeNull()
+    setSelectedStoredSessionId(STORED)
+    view.rerender(stack('a'))
+    expect(view.container.querySelector('[data-slot="composer-status-stack"]')).toBeNull()
+    view.rerender(stack('b'))
+    expect(screen.getByText('new.html')).toBeTruthy()
+    expect(screen.queryByText('old.html')).toBeNull()
   })
 
   it('seeds subagent rows from the stored summary and swaps to live rows by id', () => {

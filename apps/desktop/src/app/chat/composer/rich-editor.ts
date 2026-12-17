@@ -649,13 +649,16 @@ export function placeCaretEnd(element: HTMLElement) {
     return
   }
 
-  const range = document.createRange()
-  const selection = window.getSelection()
+  // Clearing and then re-adding a range forces two selection updates over
+  // the dirty transcript on a chat switch. Collapse directly to the same
+  // boundary, after the last child (including a chip or trailing break).
+  const selection = element.ownerDocument.getSelection()
+  const end = element.childNodes.length
 
-  range.selectNodeContents(element)
-  range.collapse(false)
-  selection?.removeAllRanges()
-  selection?.addRange(range)
+  if (selection && (!selection.isCollapsed || selection.focusNode !== element || selection.focusOffset !== end)) {
+    selection.collapse(element, end)
+  }
+
   revealCaret(element)
 }
 

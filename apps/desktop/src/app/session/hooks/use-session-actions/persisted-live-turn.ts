@@ -7,6 +7,7 @@ import {
   textPart
 } from '@/lib/chat-messages'
 import { withoutCoveredAssistantPrefix } from '@/lib/chat-messages/coverage'
+import { matchesCallArguments } from '@/lib/chat-messages/tool-parts'
 import { parseErrorSurface } from '@/lib/error-surface'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
@@ -196,6 +197,122 @@ function snapshotIntervals(inflight: NonNullable<SessionResumeResult['inflight']
   )
 }
 
+/** A reused runtime can return no inflight projection. The REST page folds
+ * completed calls into one row, but the latest live bubble starts with those
+ * same calls followed by the still-streaming answer. Subtract only a proven
+ * prefix of that occurrence, never an id found elsewhere in the history. */
+function reconcileUnprojectedTurn(messages: ChatMessage[], previous: ChatMessage[], rows: SessionMessage[]) {
+  const live = previous.at(-1)
+
+  if (!live?.pending || live.role !== 'assistant' || live.interim || live.parts[0]?.type !== 'tool-call') {
+    return null
+  }
+
+  const start = rows.findLastIndex(row => row.role === 'user')
+  const localStart = previous.findLastIndex(message => message.role === 'user')
+  const prompt = previous[localStart]
+
+  if (!prompt || start < 0 || rows[start].display_kind === 'steer') {
+    return null
+  }
+
+  const id = rowId(rows[start])
+  const matchingPrompt =
+    prompt.rowId !== undefined
+      ? prompt.rowId === id
+      : prompt.id.startsWith('user-') && !previous.some(row => row.rowId === id)
+
+  if (!matchingPrompt || userText(chatMessageText(prompt)) !== userText(String(rows[start].content ?? ''))) {
+    return null
+  }
+
+  const turn = candidateTurn(rows, messages, start, [])
+  if (!turn) {
+    return null
+  }
+
+  const local = previous.slice(localStart + 1)
+  const remainder = withoutCoveredAssistantPrefix(turn.messages, local)
+  const tail = remainder[0]
+  if (remainder.length !== 1 || tail.id !== live.id || tail.parts.length === live.parts.length) {
+    return null
+  }
+
+  const storedParts = turn.messages.flatMap(message => message.parts)
+  const consumed = local.reduce((count, row) => count + row.parts.length, 0) - tail.parts.length
+  if (consumed !== storedParts.length || !coversCompletedTools(storedParts, local)) {
+    return null
+  }
+
+  const prefix = reconcileDurableHistory(messages.slice(0, turn.start + 1), previous.slice(0, localStart + 1))
+
+  return [...prefix, ...turn.messages, tail]
+}
+
+function coversCompletedTools(stored: ChatMessage['parts'], local: ChatMessage[]) {
+  const previous = local.flatMap(message => message.parts)
+
+  return stored.every((part, index) => {
+    if (part.type !== 'tool-call') {
+      return true
+    }
+
+    const prior = previous[index]
+
+    return (
+      prior.type === 'tool-call' &&
+      prior.toolName === part.toolName &&
+      Object.hasOwn(part, 'result') &&
+      Object.hasOwn(prior, 'result') &&
+      part.args !== undefined &&
+      matchesCallArguments(prior.args, part.args) &&
+      (!prior.toolResultMetadata?.inline_diff ||
+        part.toolResultMetadata?.inline_diff === prior.toolResultMetadata.inline_diff)
+    )
+  })
+}
+
+function localTurnStart(previous: ChatMessage[], turn: PersistedTurn) {
+  const index = previous.findIndex(message => message.role === 'user' && message.rowId === turn.prompt.rowId)
+
+  if (index >= 0) {
+    return index
+  }
+
+  const tools = new Set(
+    turn.messages.flatMap(message =>
+      message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
+    )
+  )
+
+  // Optimistic prompt rows have no durable id yet. Shared tool identity after
+  // the matching prompt can anchor the turn, never the prompt text alone.
+  return previous.findLastIndex(
+    (message, at) =>
+      message.role === 'user' &&
+      userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt)) &&
+      previous
+        .slice(at + 1)
+        .some(row => row.parts.some(part => part.type === 'tool-call' && tools.has(part.toolCallId)))
+  )
+}
+
+// The anchored turn has one next-turn queue slot. Refresh its projection
+// in place; equal correction/optimistic user text is a different occurrence.
+function projectQueuedUser(result: ChatMessage[], turnStart: number, sessionId: string, text: string) {
+  const id = `user-queued-${sessionId}`
+  const queuedIndex = result.findIndex(
+    (message, index) => index >= turnStart && message.role === 'user' && message.id === id
+  )
+  const parts = [textPart(text)]
+
+  if (queuedIndex >= 0) {
+    result[queuedIndex] = { ...result[queuedIndex], parts }
+  } else {
+    result.push({ id, role: 'user', parts })
+  }
+}
+
 /**
  * Reconcile the anchored partial turn before role-ordinal pairing sees it.
  * Missing provenance takes the legacy path without subtracting any snapshot text.
@@ -207,6 +324,10 @@ export function reconcilePersistedLiveTurn(
   projection: Pick<SessionResumeResult, 'inflight' | 'queued' | 'session_id'>
 ): ChatMessage[] | null {
   const inflight = projection.inflight
+
+  if (!inflight && !projection.queued) {
+    return reconcileUnprojectedTurn(messages, previous, rows)
+  }
 
   if (!inflight?.user) {
     return null
@@ -233,27 +354,7 @@ export function reconcilePersistedLiveTurn(
     return null
   }
 
-  let localStart = previous.findIndex(message => message.role === 'user' && message.rowId === turn.prompt.rowId)
-
-  if (localStart < 0) {
-    const tools = new Set(
-      turn.messages.flatMap(message =>
-        message.parts.flatMap(part => (part.type === 'tool-call' ? [part.toolCallId] : []))
-      )
-    )
-
-    // Optimistic prompt rows have no durable id yet. Shared tool identity after
-    // the matching prompt can anchor the turn, never the prompt text alone.
-    localStart = previous.findLastIndex(
-      (message, index) =>
-        message.role === 'user' &&
-        userText(chatMessageText(message)) === userText(chatMessageText(turn.prompt)) &&
-        previous
-          .slice(index + 1)
-          .some(row => row.parts.some(part => part.type === 'tool-call' && tools.has(part.toolCallId)))
-    )
-  }
-
+  const localStart = localTurnStart(previous, turn)
   const stored = splitAtUsers(turn.messages)
   const cached = splitAtUsers(localStart >= 0 ? previous.slice(localStart + 1) : [])
   const snapshots = snapshotIntervals(inflight)
@@ -330,21 +431,7 @@ export function reconcilePersistedLiveTurn(
   result.push(...unpairedLocal)
 
   if (projection.queued?.user) {
-    const id = `user-queued-${projection.session_id}`
-
-    const queuedIndex = result.findIndex(
-      (message, index) => index >= turnStart && message.role === 'user' && message.id === id
-    )
-
-    const parts = [textPart(projection.queued.user)]
-
-    // The anchored turn has one next-turn queue slot. Refresh its projection
-    // in place; equal correction/optimistic user text is a different occurrence.
-    if (queuedIndex >= 0) {
-      result[queuedIndex] = { ...result[queuedIndex], parts }
-    } else {
-      result.push({ id, role: 'user', parts })
-    }
+    projectQueuedUser(result, turnStart, projection.session_id, projection.queued.user)
   }
 
   return keepWaitingToolCallsRunning(result, previous)

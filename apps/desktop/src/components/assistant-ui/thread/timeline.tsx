@@ -45,7 +45,7 @@ const ActiveThreadTimeline: FC = () => {
   const view = useSessionView()
   const { t } = useI18n()
   const history = useTranscriptWindow()
-  const historyIndex = useTimelineHistory()
+  const historyIndex = useTimelineHistory(history.readScope)
   const { entries: indexedEntries, complete: indexComplete, failed: indexFailed, loadMore } = historyIndex
   const aui = useAui()
   const auiRef = useRef(aui)
@@ -60,38 +60,46 @@ const ActiveThreadTimeline: FC = () => {
       .join('\n')
   )
 
-  const runtimeIds = useAuiState(s =>
-    s.thread.messages
+  const runtimeIds = useAuiState(s => {
+    // ChatRuntimeBoundary owns a full session view. Its empty store is
+    // authoritative, even while the adapter still holds the previous chat.
+    // Only standalone threads need to scan the runtime on every delta.
+    if (history.owner) {
+      return null
+    }
+
+    return s.thread.messages
       .filter(m => m.role === 'user')
       .map(m => m.id)
       .join('\n')
-  )
+  })
 
   const previous = useRef<TimelineEntry[]>([])
 
   const entries = useMemo(() => {
     const all = view.$messages.get()
 
-    const rows: TimelineSourceMessage[] = all.length
-      ? all
-          .filter(m => m.role === 'user')
-          .map(m => ({
-            id: m.id,
-            rowId: m.rowId,
-            role: m.role,
-            text: messageContentText(m.parts),
-            legacyProcessNotice: m.legacyProcessNotice
-          }))
-      : auiRef.current
-          .thread()
-          .getState()
-          .messages.filter(m => m.role === 'user')
-          .map(m => ({
-            id: m.id,
-            role: m.role,
-            text: messageContentText(m.content),
-            legacyProcessNotice: m.metadata?.custom?.legacyProcessNotice === true
-          }))
+    const rows: TimelineSourceMessage[] =
+      all.length || runtimeIds === null
+        ? all
+            .filter(m => m.role === 'user')
+            .map(m => ({
+              id: m.id,
+              rowId: m.rowId,
+              role: m.role,
+              text: messageContentText(m.parts),
+              legacyProcessNotice: m.legacyProcessNotice
+            }))
+        : auiRef.current
+            .thread()
+            .getState()
+            .messages.filter(m => m.role === 'user')
+            .map(m => ({
+              id: m.id,
+              role: m.role,
+              text: messageContentText(m.content),
+              legacyProcessNotice: m.metadata?.custom?.legacyProcessNotice === true
+            }))
 
     const next = deriveTimelineEntries(rows)
 

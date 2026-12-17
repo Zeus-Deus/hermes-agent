@@ -52,7 +52,9 @@ const DIFF_KIND_TEXT: Record<DiffKind, string> = {
   remove: 'text-(--ui-diff-remove-foreground)'
 }
 
-const DIFF_LINE_BASE = 'block min-w-max whitespace-pre border-l-2 px-2.5 py-px'
+// Match the old 1px top/bottom padding per line and the 1.25rem minimum
+// even on a run of plain text. Both paths use the same fractional leading.
+const DIFF_LINE_BASE = 'block min-w-max whitespace-pre border-l-2 px-2.5 leading-[max(1.25rem,calc(1lh+2px))]'
 const PREVIEW_DIFF_LINE_BASE = 'block h-5 min-w-max whitespace-pre px-2.5 leading-5'
 const PREVIEW_CHUNK_LINES = 200
 const PREVIEW_LINE_PX = 20
@@ -276,16 +278,35 @@ function parseFullFileDiff(diff: string, fullText: string): DiffLine[] {
   return out
 }
 
-/** Exported for the lazily-loaded SyntaxDiff (syntax-diff.tsx). */
-export function DiffBody({ lines, syntax }: { lines: DiffLine[]; syntax?: boolean }) {
+// An open edit card can sit thousands of pixels above the reader. A long
+// insertion needs one colored box, not one DOM node per source line, while
+// waiting for the highlighter (or if highlighting is unavailable).
+export function plainDiffRuns(lines: DiffLine[]): DiffLine[] {
+  const runs: DiffLine[] = []
+
+  for (const { kind, text } of lines) {
+    const last = runs.at(-1)
+
+    // A trailing newline doesn't draw a final line box in white-space: pre.
+    // Start the next run at a blank instead of putting spaces in copied code.
+    if (last?.kind === kind && text) {
+      last.text += `\n${text}`
+    } else {
+      runs.push({ kind, text })
+    }
+  }
+
+  return runs
+}
+
+function DiffBody({ lines }: { lines: DiffLine[] }) {
+  const runs = React.useMemo(() => plainDiffRuns(lines), [lines])
+
   return (
     <>
-      {lines.map((line, index) => (
-        <span
-          className={cn(DIFF_LINE_BASE, DIFF_KIND_TINT[line.kind], !syntax && DIFF_KIND_TEXT[line.kind])}
-          key={`${index}-${line.text}`}
-        >
-          {line.text || ' '}
+      {runs.map(({ kind, text }, index) => (
+        <span className={cn(DIFF_LINE_BASE, DIFF_KIND_TINT[kind], DIFF_KIND_TEXT[kind])} key={index}>
+          {text || ' '}
         </span>
       ))}
     </>
@@ -637,8 +658,19 @@ export function FileDiffPanel({
   )
 
   if (!windowed) {
+    // Long edits are always clamped at 12rem. Skip their offscreen token
+    // trees even inside a single tall, still-visible turn. A short edit's
+    // height is content dependent, so never substitute a height for it.
     return (
-      <div className={cn(DIFF_BOX_CLASS, className)} data-slot="file-diff-panel" ref={boxRef}>
+      <div
+        className={cn(
+          DIFF_BOX_CLASS,
+          lines.length >= 24 && '[contain-intrinsic-block-size:auto_12rem] [content-visibility:auto]',
+          className
+        )}
+        data-slot="file-diff-panel"
+        ref={boxRef}
+      >
         {compactBody}
       </div>
     )

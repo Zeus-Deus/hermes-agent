@@ -248,7 +248,10 @@ export function todosFromMessageContent(content: unknown): null | TodoItem[] {
       continue
     }
 
-    const parsed = parseTodos(part.todos) ?? parseTodos(part.result) ?? parseTodos(part.args)
+    // A merge call's arguments may name just one item. Its full snapshot is
+    // display metadata until the authoritative result arrives.
+    const parsed =
+      parseTodos(part.todos) ?? parseTodos(part.result) ?? parseTodos(part.toolResultMetadata) ?? parseTodos(part.args)
 
     if (parsed !== null) {
       latest = parsed
