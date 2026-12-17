@@ -495,6 +495,139 @@ function renderMenu(current: Partial<ModelMenuController['current']> = {}, host:
   return select
 }
 
+describe('custom gateway routes', () => {
+  const relay = { api_url: 'https://relay.example/v1', is_user_defined: true, name: 'Relay', slug: 'custom:relay' }
+  const items = () => screen.getAllByRole('menuitem').filter(row => row.dataset.slot === 'dropdown-menu-sub-trigger')
+  const labels = () => items().map(row => row.querySelector('[data-model-source]')?.textContent)
+
+  it('pairs numeric versions and leaves a fast-only route intact on keyboard selection', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ ...relay, models: ['claude-opus-5-9', 'river/claude-opus-5-10-fast', 'claude-opus-5-10'] }]
+    })
+    const select = renderMenu()
+    await screen.findByText(/Opus 5\.9/)
+    const input = screen.getByRole('textbox', { name: 'Search models' })
+
+    fireEvent.change(input, { target: { value: 'opus' } })
+    expect(labels()).toEqual(['Claude', 'River', 'Claude'])
+    expect(items().map(row => row.textContent)).toMatchObject([
+      expect.stringContaining('5.10'),
+      expect.stringContaining('Fast'),
+      expect.stringContaining('5.9')
+    ])
+    fireEvent.keyDown(input, { key: 'ArrowDown' })
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+    expect(select).toHaveBeenCalledWith('river/claude-opus-5-10-fast', relay.slug, undefined)
+  })
+
+  it('joins explicitly related views without redirecting the pick to the heading provider', async () => {
+    const child = { ...relay, name: 'Brook via Relay', slug: 'brook', models: ['brook/gemini-8-pro'] }
+    const other = {
+      ...child,
+      name: 'Lake via Relay',
+      slug: 'lake',
+      api_url: 'https://other.example/v1',
+      models: ['lake/gemini-8-pro']
+    }
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [child, other, { ...relay, models: ['gemini-7-pro', 'gemini-8-pro'] }]
+    })
+    const select = renderMenu()
+    await screen.findByText(/Gemini 7 Pro/)
+    expect(screen.queryByText('Brook via Relay')).toBeNull()
+    expect(screen.getByText('Lake via Relay')).toBeDefined()
+    const rows = items().filter(row => row.querySelector('[data-model-source]'))
+
+    expect(rows.map(row => row.querySelector('[data-model-source]')?.textContent)).toEqual(['Gemini', 'Brook', 'Gemini'])
+    await act(async () => {
+      fireEvent.click(rows[1])
+    })
+    expect(select).toHaveBeenCalledWith('brook/gemini-8-pro', child.slug, undefined)
+  })
+
+  it('refreshes namespaces and keeps a favorite attached to its own route', async () => {
+    const id = 'pine/claude-opus-10'
+
+    toggleFavoriteModel(relay.slug, id)
+    getGlobalModelOptions.mockResolvedValueOnce({ providers: [{ ...relay, models: [id, 'claude-opus-10'] }] })
+    getGlobalModelOptions.mockResolvedValue({ providers: [{ ...relay, models: ['cedar/claude-opus-10', 'claude-opus-10'] }] })
+    renderMenu()
+    await screen.findByText('Pine')
+    expect(labels()).toEqual(['Pine', 'Claude'])
+    await act(() => queryClient.invalidateQueries({ queryKey: ['model-options'] }))
+    await screen.findByText('Cedar')
+    expect(labels()).toEqual(['Claude', 'Cedar'])
+  })
+
+  it('distinguishes a namespace matching the bare family and searches the visible pair', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ ...relay, models: ['claude/claude-opus-8', 'claude-opus-8', 'newco/claude-opus-8'] }]
+    })
+    renderMenu()
+    await screen.findByText('Newco')
+    expect(new Set(labels()).size).toBe(3)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: 'opus 8 newco' } })
+    expect(labels()).toEqual(['Newco'])
+  })
+
+  it('keeps identically named routes together in mixed gateway favorites', async () => {
+    const models = ['claude-opus-7', 'claude-opus-6', 'sky/claude-opus-7']
+
+    for (const id of models) {
+      toggleFavoriteModel(relay.slug, id)
+    }
+    getGlobalModelOptions.mockResolvedValue({ providers: [{ ...relay, models }] })
+    renderMenu()
+    await screen.findByText('Sky')
+    expect(labels()).toEqual(['Claude', 'Sky', 'Claude'])
+  })
+
+  it('finds the visible source next to a fast-only name without losing the original id match', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [{ ...relay, models: ['sky/claude-opus-9-fast', 'claude-opus-9'] }]
+    })
+    renderMenu()
+    await screen.findByText('Sky')
+    const input = screen.getByRole('textbox', { name: 'Search models' })
+
+    for (const value of ['opus 9 sky', 'sky opus', 'sky/claude-opus-9-fast']) {
+      fireEvent.change(input, { target: { value } })
+      expect(labels()).toEqual(['Sky'])
+    }
+  })
+
+  it('disambiguates a bare family and a route whose short names coincide after formatting', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { ...relay, models: ['claude-opus-8'] },
+        { ...relay, name: 'Claude via Relay', slug: 'extra', models: ['claude/opus-8'] }
+      ]
+    })
+    renderMenu()
+    await screen.findAllByText(/Opus 8/)
+    expect(labels()).toHaveLength(2)
+    expect(new Set(labels()).size).toBe(2)
+  })
+
+  it('keeps separate owners when the active id missing from the parent is offered by the child', async () => {
+    const model = 'brook/gemini-8-pro'
+
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        { ...relay, models: ['gemini-8-pro'] },
+        { ...relay, name: 'Brook via Relay', slug: 'brook', models: [model] }
+      ]
+    })
+    renderMenu({ model, provider: relay.slug })
+    await screen.findAllByText(/Gemini 8 Pro/)
+    expect(items()).toHaveLength(3)
+    expect(screen.queryByText('Brook via Relay')).not.toBeNull()
+  })
+})
+
 // Curation is ONE global preference, so it belongs to the catalog rather than
 // to whichever surface mounted it. If a host had to opt in, the composer and
 // the kanban board would end up disagreeing about what "my models" means —

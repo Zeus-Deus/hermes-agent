@@ -55,6 +55,14 @@ import {
   persistentReasoningOffered,
   requestModelOptions
 } from '@/lib/model-options'
+import {
+  type CatalogRow,
+  groupCatalogRows,
+  type RouteCatalog,
+  routeCatalogs,
+  routeLabel,
+  type RouteOrder
+} from '@/lib/model-route-labels'
 import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { reasoningEffortLabel } from '@/lib/reasoning-effort'
@@ -242,7 +250,7 @@ interface ModelCatalogMenuProps {
 }
 
 interface ProviderGroup {
-  families: ModelFamily[]
+  rows: CatalogRow[]
   provider: ModelOptionProvider
 }
 
@@ -445,14 +453,27 @@ export function ModelCatalogMenu({
   // Favorite models, same reasoning as the shortlist above: one global preference owned by the catalog,
   // so the composer pill, session tiles and the kanban override all show the same Favorites section.
   const favoriteKeys = useFavoriteKeys(pickerProviders)
+  const routes = useMemo(
+    () => routeCatalogs(pickerProviders, { model: current.model, provider: current.provider }),
+    [pickerProviders, current.model, current.provider]
+  )
 
   // Portal only. Classic renders the full catalog exactly as before.
   const displayedProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
 
-  const favoriteRows = useMemo(
-    () => (q ? [] : resolveFavoriteRows(displayedProviders, favoriteKeys, portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical'))),
-    [displayedProviders, favoriteKeys, q, portal, filterState.favoritesOnly, filterState.sort]
-  )
+  // A scoped provider keeps its own heading; an explicit ranking owns its order.
+  const routeOrder: RouteOrder = portal && filterState.sort !== 'alphabetical' ? 'ranked'
+    : portal && filterState.providerId !== null ? 'scoped' : 'paired'
+  const favoriteRows = useMemo(() => {
+    if (q) {
+      return []
+    }
+
+    const ranked = portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical')
+    const rows = resolveFavoriteRows(displayedProviders, favoriteKeys, ranked)
+
+    return groupCatalogRows(rows, routes, routeOrder).flatMap(group => group.rows.map(row => ({ ...row, heading: group.provider })))
+  }, [displayedProviders, favoriteKeys, q, portal, filterState.favoritesOnly, filterState.sort, routes, routeOrder])
 
   // The same rows are dropped from the provider groups, so no model is ever
   // listed twice in one open menu. Not while searching: a query lists every
@@ -461,7 +482,7 @@ export function ModelCatalogMenu({
   // Favorites that mix providers name each provider once, as a quiet label
   // over its rows (two labs can serve the same model name). With one provider
   // the label would only repeat the section.
-  const favoritesSpanProviders = new Set(favoriteRows.map(row => row.provider.slug)).size > 1
+  const favoritesSpanProviders = new Set(favoriteRows.map(row => row.heading.slug)).size > 1
 
   const groups = useMemo(
     () =>
@@ -471,9 +492,11 @@ export function ModelCatalogMenu({
         { model: current.model, provider: current.provider },
         shownKeys,
         q ? null : favoriteSet,
+        routes,
+        routeOrder,
         !(portal && filterState.favoritesOnly)
       ),
-    [displayedProviders, search, current.model, current.provider, shownKeys, q, favoriteSet, portal, filterState]
+    [displayedProviders, search, current.model, current.provider, shownKeys, q, favoriteSet, routes, routeOrder, portal, filterState]
   )
 
   const hideCatalog = slugEntry && !search
@@ -523,11 +546,11 @@ export function ModelCatalogMenu({
       ...groups.flatMap(group =>
         collapsedProviders.includes(group.provider.slug) && !search
           ? []
-          : group.families.map((family): KbRow => ({
+          : group.rows.map(({ family, provider }): KbRow => ({
               family,
-              key: `${group.provider.slug}:${family.id}`,
+              key: `${provider.slug}:${family.id}`,
               kind: 'family',
-              provider: group.provider
+              provider
             }))
       ),
       ...(customSlug
@@ -795,11 +818,11 @@ export function ModelCatalogMenu({
           {favoriteRows.length > 0 ? (
             <DropdownMenuGroup className="py-0.5">
               <DropdownMenuLabel className={catalogGroupLabel} data-model-picker-heading="true">{copy.favorites}</DropdownMenuLabel>
-              {favoriteRows.map(({ family, provider }, index) => (
+              {favoriteRows.map(({ family, heading, provider }, index) => (
                 <Fragment key={`${provider.slug}:${family.id}`}>
-                  {favoritesSpanProviders && favoriteRows[index - 1]?.provider.slug !== provider.slug ? (
+                  {favoritesSpanProviders && favoriteRows[index - 1]?.heading.slug !== heading.slug ? (
                     <DropdownMenuLabel className={favoriteProviderLabel} data-model-picker-heading="subheading">
-                      {providerDisplayName(provider.name)}
+                      {providerDisplayName(heading.name)}
                     </DropdownMenuLabel>
                   ) : null}
                   <ModelFamilyRow
@@ -814,6 +837,7 @@ export function ModelCatalogMenu({
                     onSubOpenChange={handleSubOpenChange}
                     provider={provider}
                     search={search}
+                    source={routeLabel(routes.get(provider.slug), family.id)}
                   />
                 </Fragment>
               ))}
@@ -840,8 +864,8 @@ export function ModelCatalogMenu({
                 {/* Window plans: what every multiplier is against, once under the group heading. */}
                 {!collapsed && !search ? <GroupUsageBasis group={group} /> : null}
                 {!collapsed &&
-                  group.families.map((family, familyIdx) => (
-                    <Fragment key={`${group.provider.slug}:${family.id}`}>
+                  group.rows.map(({ family, provider }, familyIdx) => (
+                    <Fragment key={`${provider.slug}:${family.id}`}>
                       {!search && sectionTitle(group, familyIdx, copyPicker) ? (
                         <DropdownMenuLabel className="px-2 pb-0.5 pt-1.5 text-[0.6rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)" data-model-picker-heading="true">
                           {sectionTitle(group, familyIdx, copyPicker)}
@@ -852,13 +876,14 @@ export function ModelCatalogMenu({
                         current={current}
                         defaultEffort={defaultEffort}
                         family={family}
-                        favorite={favoriteSet.has(favoriteModelKey(group.provider.slug, family.id))}
-                        kbProps={kbRowProps(`${group.provider.slug}:${family.id}`)}
+                        favorite={favoriteSet.has(favoriteModelKey(provider.slug, family.id))}
+                        kbProps={kbRowProps(`${provider.slug}:${family.id}`)}
                         loadingModels={loadingModels}
                         onSelect={selectFamily}
                         onSubOpenChange={handleSubOpenChange}
-                        provider={group.provider}
+                        provider={provider}
                         search={search}
+                        source={routeLabel(routes.get(provider.slug), family.id)}
                       />
                     </Fragment>
                   ))}
@@ -925,22 +950,14 @@ interface KbRowProps {
   className: string
 }
 
-/** One favorite model, resolved against the live catalog. */
-interface FavoriteRow {
-  family: ModelFamily
-  provider: ModelOptionProvider
-}
-
-/** Resolve stored favorites into paintable rows, in the order the user
- *  starred them, gathered under the provider each first appeared with so the
- *  section can name a provider once rather than on every row. A key with no
+/** Resolve stored favorites before grouping them for display. A key with no
  *  family in THIS catalog yields no row — and is not dropped, so it comes back
  *  when its provider reconnects. */
 function resolveFavoriteRows(
   providers: readonly ModelOptionProvider[],
   keys: readonly string[],
   catalogOrder = false
-): FavoriteRow[] {
+): CatalogRow[] {
   if (catalogOrder) {
     const favorites = new Set(keys)
 
@@ -951,7 +968,7 @@ function resolveFavoriteRows(
     )
   }
 
-  const byKey = new Map<string, FavoriteRow>()
+  const byKey = new Map<string, CatalogRow>()
 
   for (const provider of providers) {
     for (const family of collapseModelFamilies(provider)) {
@@ -959,17 +976,17 @@ function resolveFavoriteRows(
     }
   }
 
-  const byProvider = new Map<string, FavoriteRow[]>()
+  const rows: CatalogRow[] = []
 
   for (const key of keys) {
     const row = byKey.get(key)
 
     if (row) {
-      byProvider.set(row.provider.slug, [...(byProvider.get(row.provider.slug) ?? []), row])
+      rows.push(row)
     }
   }
 
-  return [...byProvider.values()].flat()
+  return rows
 }
 
 interface ModelFamilyRowProps {
@@ -989,6 +1006,7 @@ interface ModelFamilyRowProps {
   onSubOpenChange?: (open: boolean, key: string) => void
   provider: ModelOptionProvider
   search: string
+  source?: string
 }
 
 function rowSpeedSetting(
@@ -1032,7 +1050,8 @@ function ModelFamilyRow({
   onSelect,
   onSubOpenChange,
   provider,
-  search
+  search,
+  source
 }: ModelFamilyRowProps): ReactElement {
   const { t } = useI18n()
   const copy = t.shell.modelMenu
@@ -1190,8 +1209,16 @@ function ModelFamilyRow({
         </Tip>
         <span className={cn('flex min-w-28 flex-1 items-center gap-1.5', limit.tone)}>
           {decoration.icon !== undefined ? <ModelMenuRowIcon icon={decoration.icon} /> : null}
-          <span className="min-w-0 truncate">
+          <span className={source ? 'min-w-0 whitespace-normal text-pretty leading-snug [overflow-wrap:anywhere]' : 'min-w-0 truncate'}>
             <HighlightMatches foldSeparators query={search} text={name} />
+            {source ? (
+              <>
+                {' '}
+                <span className="ms-0.5 text-xs font-medium text-(--ui-text-tertiary)" data-model-source="">
+                  {source}
+                </span>
+              </>
+            ) : null}
           </span>
           {tag ? <ModelChip>{tag}</ModelChip> : null}
           {decoration.badge ? (
@@ -1228,6 +1255,7 @@ function ModelFamilyRow({
           </span>
         ) : null}
         {isCurrent ? <Codicon className="text-foreground" name="check" size="0.75rem" /> : null}
+        {source && !isCurrent ? <span aria-hidden="true" className="w-3 shrink-0" /> : null}
       </DropdownMenuSubTrigger>
       <ModelEditSubmenu
         canDisableReasoning={caps?.can_disable_reasoning ?? undefined}
@@ -1392,11 +1420,13 @@ function groupModels(
   visible: Set<string> | null,
   /** Favorites to leave out (they paint in their own section); null lists every row. */
   favorites: ReadonlySet<string> | null,
+  routes: ReadonlyMap<string, RouteCatalog>,
+  routeOrder: RouteOrder,
   /** False under Favorites only: a non-favorite current model must not be re-pinned. */
   includeCurrent = true
 ): ProviderGroup[] {
   const q = normalize(search)
-  const groups: ProviderGroup[] = []
+  const rows: CatalogRow[] = []
 
   for (const provider of providers) {
     let allFamilies = collapseModelFamilies(provider)
@@ -1417,11 +1447,23 @@ function groupModels(
       continue
     }
 
-    const matches = (family: ModelFamily) =>
-      foldIncludes(
-        `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`,
-        q
-      )
+    const matches = (family: ModelFamily) => {
+      const text = `${familyModelIds(family).join(' ')} ${provider.name} ${provider.slug} ${displayModelName(family.id)}`
+
+      if (foldIncludes(text, q)) {
+        return true
+      }
+
+      const source = routeLabel(routes.get(provider.slug), family.id)
+
+      if (!source) {
+        return false
+      }
+
+      const { name } = modelDisplayParts(family.id)
+
+      return foldIncludes(`${name} ${source}`, q) || foldIncludes(`${source} ${name}`, q)
+    }
 
     let shown: Set<string>
 
@@ -1452,10 +1494,12 @@ function groupModels(
         (shown.has(family.id) || family.id === activeId) && !favorites?.has(favoriteModelKey(provider.slug, family.id))
     )
 
-    if (families.length > 0) {
-      groups.push({ families, provider })
+    for (const family of families) {
+      rows.push({ family, provider })
     }
   }
+
+  const groups = groupCatalogRows(rows, routes, routeOrder)
 
   // Stable group order: Nous first, then alphabetical. (The backend floats the
   // current provider first, which would reshuffle on every switch.)
@@ -1506,7 +1550,7 @@ function recommendedFirst(provider: ModelOptionProvider, families: ModelFamily[]
 
 // Window plans: the `1× = <base model> price` line when any family in the group shows a multiplier.
 function GroupUsageBasis({ group }: { group: ProviderGroup }): ReactElement | null {
-  const basis = usageBasis(group.provider, group.families.map(family => family.id))
+  const basis = usageBasis(group.provider, group.rows.map(row => row.family.id))
 
   return basis ? <UsageBasisLine basis={basis} className="px-2 pb-0.5" /> : null
 }
@@ -1520,7 +1564,7 @@ function sectionTitle(
 ): null | string {
   const section = sectionAt(
     group.provider,
-    group.families.map(family => family.id),
+    group.rows.map(row => row.family.id),
     familyIdx
   )
 
