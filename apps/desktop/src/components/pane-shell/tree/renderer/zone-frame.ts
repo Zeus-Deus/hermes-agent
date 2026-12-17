@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react'
 
+import { isConversationPane } from '@/app/redesign/portal-zone-stripless'
 import type { Contribution } from '@/contrib/types'
 import { useRootAttribute } from '@/lib/root-attribute'
 
@@ -49,7 +50,7 @@ export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty
     'data-zone-page': paneChrome(active).headerVeto || undefined,
     // Keep the actual id for pane lookups, but key descendant styles by kind.
     // Otherwise switching two chats invalidates every tab in the strip.
-    'data-zone-kind': pane?.startsWith('session-tile:') ? 'session-tile' : pane,
+    'data-zone-kind': pane && pane !== 'workspace' && isConversationPane(pane) ? 'session-tile' : pane,
     'data-zone-pane': pane
   }
 }

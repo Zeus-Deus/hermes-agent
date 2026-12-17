@@ -1,8 +1,89 @@
 import { createContext, type ReactNode, useContext, useMemo } from 'react'
 
 import type { ChatMessage } from '@/lib/chat-messages'
+import { resolveNewChatOwnerRoute } from '@/store/profile'
+import type { TranscriptProfileScope } from '@/store/transcript-tail'
+
+export interface TranscriptOwner {
+  connectionId: string
+  profile: string
+  suppressed: boolean
+  runtimeId: string | null
+  storedId: string | null
+  firstSend?: string
+}
+
+/** A new draft can paint its first submission before session.create returns.
+ * Only that single optimistic row may bridge the otherwise unowned window. */
+export function usePaintedOwner(
+  owner: TranscriptOwner,
+  messages: readonly ChatMessage[],
+  primary: boolean
+): TranscriptOwner {
+  const prompt = messages.length === 1 ? messages[0] : undefined
+  const firstSend =
+    prompt?.role === 'user' && prompt.rowId === undefined && prompt.id.startsWith('user-') ? prompt.id : undefined
+
+  return useMemo(() => {
+    if (!firstSend) {
+      return owner
+    }
+
+    // Match session.create's destination, not the ambient gateway. A tile
+    // already has its own owner and never inherits the primary draft route.
+    const draft = primary && !owner.runtimeId && !owner.storedId ? resolveNewChatOwnerRoute() : null
+
+    return {
+      ...owner,
+      firstSend,
+      connectionId: draft?.connectionId ?? owner.connectionId,
+      profile: draft?.targetProfile ?? draft?.profile ?? owner.profile
+    }
+  }, [owner, firstSend, primary])
+}
+
+function adoptsDraftPrompt(expected: TranscriptOwner, committed: object): boolean {
+  return (
+    expected.firstSend !== undefined &&
+    'firstSend' in committed &&
+    expected.firstSend === committed.firstSend &&
+    'runtimeId' in committed &&
+    committed.runtimeId === null &&
+    'storedId' in committed &&
+    committed.storedId === null
+  )
+}
+
+/** A warm transcript can bind without changing stored id; compression can
+ * rotate the stored id without changing runtime. Neither crosses an owner. */
+export function matchesTranscriptOwner(expected: TranscriptOwner, committed: unknown): boolean {
+  if (expected === committed) {
+    return true
+  }
+
+  if (
+    !committed ||
+    typeof committed !== 'object' ||
+    !('connectionId' in committed) ||
+    committed.connectionId !== expected.connectionId ||
+    !('profile' in committed) ||
+    committed.profile !== expected.profile ||
+    !('suppressed' in committed) ||
+    committed.suppressed !== expected.suppressed
+  ) {
+    return false
+  }
+
+  return (
+    (expected.runtimeId !== null && 'runtimeId' in committed && committed.runtimeId === expected.runtimeId) ||
+    (expected.storedId !== null && 'storedId' in committed && committed.storedId === expected.storedId) ||
+    adoptsDraftPrompt(expected, committed)
+  )
+}
 
 export interface TranscriptWindowValue {
+  owner?: TranscriptOwner | null
+  readScope?: TranscriptProfileScope
   /** Store holds older messages the runtime window has not materialized. */
   olderAvailable: boolean
   /** Direct row addressing replaces only the display page; null means no jump. */
@@ -22,6 +103,8 @@ export interface TranscriptWindowValue {
 }
 
 const DEFAULT_TRANSCRIPT_WINDOW: Required<TranscriptWindowValue> = {
+  owner: null,
+  readScope: null,
   olderAvailable: false,
   expandWindow: () => {},
   expandNewerWindow: async () => false,

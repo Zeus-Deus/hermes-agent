@@ -304,11 +304,11 @@ function toolArgs(payload: GatewayEventPayload | undefined, prevArgs?: unknown):
   const eventArgs = liveToolArgs(payload)
 
   return {
-    ...prev,
     // A snapshot can reorder or merge tasks. It supplies missing display
     // data, not a replacement for the arguments saved with this call. The
     // resulting list is available separately in toolResultMetadata.
-    ...carryTodos(payload, prevArgs),
+    ...carryTodos(payload),
+    ...prev,
     ...eventArgs,
     ...(payload?.context ? { context: payload.context } : {}),
     ...(payload?.preview ? { preview: payload.preview } : {}),
@@ -316,12 +316,19 @@ function toolArgs(payload: GatewayEventPayload | undefined, prevArgs?: unknown):
   }
 }
 
-function toolResultMetadata(
+function toolMetadata(
+  phase: 'running' | 'complete',
   payload: GatewayEventPayload | undefined,
   previous: ToolResultMetadata | undefined,
   prevResult?: unknown,
   prevArgs?: unknown
-): ToolResultMetadata {
+): ToolResultMetadata | undefined {
+  if (phase === 'running') {
+    const snapshot = carryTodos(payload)
+
+    return snapshot ? { ...previous, ...snapshot } : previous
+  }
+
   return {
     ...previous,
     ...(payload?.inline_diff !== undefined ? { inline_diff: payload.inline_diff } : {}),
@@ -329,7 +336,7 @@ function toolResultMetadata(
     ...(payload?.message !== undefined ? { message: payload.message } : {}),
     ...(payload?.preview !== undefined ? { preview: payload.preview } : {}),
     ...(payload?.duration_s !== undefined ? { duration_s: payload.duration_s } : {}),
-    ...carryTodos(payload, prevResult, prevArgs),
+    ...carryTodos(payload, prevResult, previous, prevArgs),
     ...(payload?.error !== undefined ? { error: payload.error } : {})
   }
 }
@@ -379,10 +386,10 @@ export function upsertToolPart(
     args: args as never,
     argsText: JSON.stringify(args),
     timestamp: prev?.timestamp ?? occurredAt,
+    toolResultMetadata: toolMetadata(phase, payload, prev?.toolResultMetadata, prevResult, prevArgs),
     ...(phase === 'complete' && {
       completedAt: occurredAt,
       result: payload?.result !== undefined ? payload.result : prevResult,
-      toolResultMetadata: toolResultMetadata(payload, prev?.toolResultMetadata, prevResult, prevArgs),
       isError:
         payload?.error !== undefined ? Boolean(payload.error) : Boolean(prev && 'isError' in prev && prev.isError)
     })

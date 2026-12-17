@@ -54,7 +54,7 @@ import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import { holdScrollRestore, holdSessionSwitching, releaseHiddenTranscriptCaret } from './session-switching'
 import { TranscriptOpening } from './transcript-opening'
-import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
+import { matchesTranscriptOwner, resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { hasTranscriptTextSelection, type ReaderHold, SCROLL_TARGET_EPSILON_PX, useReaderHold } from './use-reader-hold'
@@ -847,7 +847,8 @@ function useTranscriptPaneBudget() {
   return { paneBudget: transcriptPaneBudget(mountedPanes, paneHidden), paneHidden, paneVisible }
 }
 
-function useTranscriptStructure(sessionKey: ThreadMessageListProps['sessionKey']) {
+function useTranscriptStructure() {
+  const { owner } = useTranscriptWindow()
   // Select the strings separately. The structural one (ids/roles/count)
   // changes only when messages are added/removed/swapped — it keys the error
   // boundaries and the row identity. The WEIGHT one (parts + character cost)
@@ -856,13 +857,13 @@ function useTranscriptStructure(sessionKey: ThreadMessageListProps['sessionKey']
   // new resetKey per appended part, which reconciled every turn's subtree on
   // every tick (measured: 540 wasted Block renders per explain() sample with
   // two threads streaming).
-  const committedStructure = useTranscriptSelector(({ extras: owner, messages }) => {
+  const committedStructure = useTranscriptSelector(({ extras, messages }) => {
     // The adapter publishes after commit. Treat the outgoing rows as absent
     // instead of laying them out and restoring the new chat against them.
 
     // Standalone threads have no destination key to compare; the runtime
     // itself owns their history (sessionId may be the transient runtime id).
-    if (sessionKey != null && typeof owner === 'string' && owner !== sessionKey) {
+    if (owner && !matchesTranscriptOwner(owner, extras)) {
       // An incoming runtime is not an empty chat. In particular, don't
       // mount chat.empty contributions until its own rows are known.
       return null
@@ -896,7 +897,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   sessionKey,
   sessionLoading = false
 }) => {
-  const { empty, groups, identitySignature, structuralSignature, weightSignature } = useTranscriptStructure(sessionKey)
+  const { empty, groups, identitySignature, structuralSignature, weightSignature } = useTranscriptStructure()
   const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
   const renderEmpty = empty && Boolean(emptyPlaceholder)
 
@@ -1790,8 +1791,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       // its real reading position — the load is settled from here on.
       loadSettledRef.current = true
     }
-    // renderBudget covers DOM pages; groups.length covers store-window expands.
-  }, [scrollRef, renderBudget, structuralSignature, paneVisible])
+    // Branch provenance and the REST cursor can arrive after the rows. Their
+    // divider and paging button shift the tail without changing its signature.
+  }, [scrollRef, renderBudget, structuralSignature, paneVisible, branch.visibleIndex, olderAvailable])
 
   // Regrow toward a parked reading offset through the existing paging path.
   // Keep its target intact until reachable; exhaustion releases it at the

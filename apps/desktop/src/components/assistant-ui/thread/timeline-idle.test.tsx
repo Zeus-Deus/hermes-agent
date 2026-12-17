@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { type ReactNode, useSyncExternalStore } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { RootTooltipProvider, Tip, TIP_SKIP_DELAY_MS } from '@/components/ui/tooltip'
 import { setHideThreadTimeline } from '@/store/thread-timeline'
 
 /**
@@ -137,6 +138,66 @@ describe('ThreadTimeline idle work', () => {
     expect(Array.from(rail.querySelectorAll('[data-timeline-id]'))).toEqual(ticks)
     expect(container.querySelector('[data-slot="thread-timeline-popover"]')).toBeNull()
     expect(screen.queryByText('prompt 0')).toBeNull()
+  })
+
+  it('shares one warm preview with other ticks and toolbar controls without moving focus', async () => {
+    messages = transcript(6)
+    renderTimeline(
+      <RootTooltipProvider>
+        <ThreadTimeline />
+        <Tip label="Toolbar">
+          <button type="button">Control</button>
+        </Tip>
+      </RootTooltipProvider>
+    )
+    const first = screen.getByRole('button', { name: 'prompt 0' })
+    const second = screen.getByRole('button', { name: 'prompt 1' })
+    const control = screen.getByRole('button', { name: 'Control' })
+    fireEvent.keyDown(first.parentElement!, { key: 'Tab' })
+    const matches = first.matches.bind(first)
+    vi.spyOn(first, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector))
+    act(() => first.focus())
+    expect(first.ownerDocument.activeElement).toBe(first)
+    expect((await screen.findByRole('tooltip')).textContent).toBe('prompt 0')
+    for (const [target, text] of [
+      [second, 'prompt 1'],
+      [control, 'Toolbar'],
+      [first, 'prompt 0']
+    ] as const) {
+      fireEvent.pointerEnter(target, { pointerType: 'mouse' })
+      fireEvent.pointerMove(target, { pointerType: 'mouse' })
+      expect(screen.getAllByRole('tooltip').map(node => node.textContent)).toEqual([text])
+      expect(first.ownerDocument.activeElement).toBe(first)
+      fireEvent.pointerLeave(target)
+    }
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, TIP_SKIP_DELAY_MS + 20))
+    })
+    fireEvent.pointerMove(control, { pointerType: 'mouse' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+
+  it('keeps the open preview when an arrow moves focus to the hovered tick', async () => {
+    messages = transcript(6)
+    renderTimeline(
+      <RootTooltipProvider>
+        <ThreadTimeline />
+      </RootTooltipProvider>
+    )
+    const first = screen.getByRole('button', { name: 'prompt 0' })
+    const second = screen.getByRole('button', { name: 'prompt 1' })
+    for (const tick of [first, second]) {
+      const matches = tick.matches.bind(tick)
+      vi.spyOn(tick, 'matches').mockImplementation(selector => selector === ':focus-visible' || matches(selector))
+    }
+    fireEvent.keyDown(first, { key: 'Tab' })
+    act(() => first.focus())
+    fireEvent.pointerEnter(second, { pointerType: 'mouse' })
+    fireEvent.pointerMove(second, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toBe('prompt 1')
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(first.ownerDocument.activeElement).toBe(second)
+    expect(screen.queryByRole('tooltip')?.textContent).toBe('prompt 1')
   })
 
   it('only mounts a preview for the requested tick and keeps focus on its button', async () => {

@@ -27,6 +27,7 @@ import { PRIMARY_SESSION_VIEW, SessionViewProvider } from './session-view'
 
 const threadRenderCount = vi.hoisted(() => ({ current: 0 }))
 const composerPaint = vi.hoisted(() => vi.fn())
+const dropZoneRender = vi.hoisted(() => vi.fn())
 
 vi.mock('@/components/assistant-ui/thread', async () => {
   const React = await import('react')
@@ -64,7 +65,11 @@ vi.mock('./composer', () => ({
   ChatBarFallback: () => null
 }))
 vi.mock('./hooks/use-file-drop-zone', () => ({
-  useFileDropZone: () => ({ dragKind: null, dropHandlers: {} })
+  useFileDropZone: () => {
+    dropZoneRender()
+
+    return { dragKind: null, dropHandlers: {} }
+  }
 }))
 vi.mock('./sidebar/session-actions-menu', async () => {
   const React = await import('react')
@@ -164,9 +169,12 @@ describe('ChatView render isolation', () => {
       expect(threadRenderCount.current).toBe(1)
       expect(composerPaint).toHaveBeenCalledWith('stored-1', false)
       composerPaint.mockClear()
+      expect(dropZoneRender).toHaveBeenCalled()
+      dropZoneRender.mockClear()
       await act(async () => {
         fireEvent.click(screen.getByRole('link'))
       })
+      expect(dropZoneRender).not.toHaveBeenCalled()
       act(() => {
         $freshDraftKey.set('new-main-draft')
         $freshDraftReady.set(true)

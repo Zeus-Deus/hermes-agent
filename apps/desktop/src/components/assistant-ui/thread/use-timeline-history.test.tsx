@@ -43,6 +43,20 @@ afterEach(() => {
 })
 
 describe('timeline history index', () => {
+  it('reads the displayed owner rather than the foreground gateway for a remote tile', async () => {
+    view.$messages = atom([{ id: 'remote', role: 'user' }])
+    api.mockResolvedValueOnce(page([1]))
+    const { useTimelineHistory } = await import('./use-timeline-history')
+    renderHook(() => useTimelineHistory({ connectionId: 'remote', profile: 'review' }))
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'remote', path: expect.stringContaining('profile=review') })
+    )
+  })
+
   it('follows prompts persisted after the complete index was read', async () => {
     const $messages = atom<Array<{ id: string; role: string; rowId?: number }>>([
       { id: 'u1', role: 'user', rowId: 1 },

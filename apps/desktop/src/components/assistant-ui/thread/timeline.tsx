@@ -45,7 +45,7 @@ const ActiveThreadTimeline: FC = () => {
   const view = useSessionView()
   const { t } = useI18n()
   const history = useTranscriptWindow()
-  const historyIndex = useTimelineHistory()
+  const historyIndex = useTimelineHistory(history.readScope)
   const { entries: indexedEntries, complete: indexComplete, failed: indexFailed, loadMore } = historyIndex
   const aui = useAui()
   const auiRef = useRef(aui)
@@ -64,7 +64,7 @@ const ActiveThreadTimeline: FC = () => {
     // ChatRuntimeBoundary owns a full session view. Its empty store is
     // authoritative, even while the adapter still holds the previous chat.
     // Only standalone threads need to scan the runtime on every delta.
-    if (typeof s.thread.extras === 'string') {
+    if (history.owner) {
       return null
     }
 

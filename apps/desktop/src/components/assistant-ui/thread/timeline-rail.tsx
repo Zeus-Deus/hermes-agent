@@ -1,9 +1,20 @@
 import './timeline.css'
 
 import { elementScroll, useVirtualizer } from '@tanstack/react-virtual'
-import { memo, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  type ComponentProps,
+  type FocusEvent,
+  memo,
+  type PointerEvent,
+  type RefObject,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 
-import { isKeyboardFocusVisible, Tip, TIP_DELAY_MS, TIP_SKIP_DELAY_MS } from '@/components/ui/tooltip'
+import { isKeyboardFocusVisible, Tip } from '@/components/ui/tooltip'
 
 import { timelineBarWidth, type TimelineEntry } from './timeline-data'
 
@@ -23,7 +34,67 @@ interface TimelineTickProps {
   jump: RefObject<TimelineRailProps['onJump']>
   onFocusIndex: (index: number) => void
   top: number
-  warmUntil: RefObject<number>
+}
+
+type PreviewRequest = FocusEvent<HTMLButtonElement> | PointerEvent<HTMLButtonElement>
+
+// The button received the event before its lazy trigger existed. Forward it
+// to the slotted Radix handlers so the root provider owns both delays and
+// dismissal of any other open tip. A controlled, already-open Tip skips both.
+function PreviewAnchor({
+  request,
+  onFocus,
+  onPointerMove,
+  onBlur,
+  onPointerLeave,
+  ...props
+}: ComponentProps<'span'> & { request: PreviewRequest }) {
+  const handlers = useRef({ request, onFocus, onPointerMove, onBlur, onPointerLeave })
+  handlers.current = { request, onFocus, onPointerMove, onBlur, onPointerLeave }
+  useLayoutEffect(() => {
+    if ('pointerType' in request) {
+      handlers.current.onPointerMove?.(request)
+    } else {
+      // React clears currentTarget after the dispatch, before layout effects.
+      handlers.current.onFocus?.({ ...request, currentTarget: request.target })
+    }
+  }, [request])
+
+  // Moving focus onto the hovered tick is not a leave. Close only when the
+  // anchor actually unmounts, not when its input modality changes.
+  useLayoutEffect(
+    () => () => {
+      const current = handlers.current
+
+      if ('pointerType' in current.request) {
+        current.onPointerLeave?.(current.request)
+      } else {
+        current.onBlur?.(current.request)
+      }
+    },
+    []
+  )
+
+  return <span {...props} aria-hidden className="pointer-events-none absolute inset-0" />
+}
+
+function TickPreview({ label, request, dismiss }: { label: string; request: PreviewRequest; dismiss: () => void }) {
+  // Controlled transitions notify the provider synchronously, including the
+  // close during unmount when the pointer leaves a virtualized tick.
+  const [open, setOpen] = useState(false)
+
+  return (
+    <Tip
+      label={label}
+      onOpenChange={next => (next ? setOpen(true) : dismiss())}
+      open={open}
+      placement="right-rail"
+      sideOffset={8}
+      style={TIP_STYLE}
+    >
+      <PreviewAnchor request={request} />
+    </Tip>
+  )
 }
 
 /**
@@ -39,26 +110,10 @@ const TimelineTick = memo(function TimelineTick({
   index,
   jump,
   onFocusIndex,
-  top,
-  warmUntil
+  top
 }: TimelineTickProps) {
-  const [preview, setPreview] = useState<'waiting' | 'open' | null>(null)
-
-  useEffect(() => {
-    if (preview === 'waiting') {
-      const timer = window.setTimeout(() => setPreview('open'), TIP_DELAY_MS)
-
-      return () => window.clearTimeout(timer)
-    }
-  }, [preview])
-
-  const dismiss = () => {
-    if (preview === 'open') {
-      warmUntil.current = performance.now() + TIP_SKIP_DELAY_MS
-    }
-
-    setPreview(null)
-  }
+  const [preview, setPreview] = useState<PreviewRequest | null>(null)
+  const dismiss = () => setPreview(null)
 
   return (
     <button
@@ -76,13 +131,13 @@ const TimelineTick = memo(function TimelineTick({
       onFocus={event => {
         onFocusIndex(index)
         if (isKeyboardFocusVisible(event.currentTarget)) {
-          setPreview('open')
+          setPreview(event)
         }
       }}
       onPointerDown={dismiss}
       onPointerEnter={event => {
         if (event.pointerType !== 'touch' && !preview) {
-          setPreview(performance.now() < warmUntil.current ? 'open' : 'waiting')
+          setPreview(event)
         }
       }}
       onPointerLeave={dismiss}
@@ -90,18 +145,7 @@ const TimelineTick = memo(function TimelineTick({
       type="button"
     >
       <span aria-hidden data-index={index} data-slot="timeline-bar" />
-      {preview === 'open' && (
-        <Tip
-          label={entry.preview}
-          onOpenChange={open => !open && dismiss()}
-          open
-          placement="right-rail"
-          sideOffset={8}
-          style={TIP_STYLE}
-        >
-          <span aria-hidden className="pointer-events-none absolute inset-0" />
-        </Tip>
-      )}
+      {preview && <TickPreview dismiss={dismiss} label={entry.preview} request={preview} />}
     </button>
   )
 })
@@ -173,7 +217,7 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
   const frame = useRef(0)
   const focused = useRef(false)
   const pendingFocus = useRef<number | null>(null)
-  const warmUntil = useRef(0)
+
   const [pitch, setPitch] = useState(cachedRailPitch > 0 ? cachedRailPitch : 7)
   const pitchRef = useRef(pitch)
   pitchRef.current = pitch
@@ -437,7 +481,6 @@ export function TimelineRail({ activeIndex, entries, loadingId, onJump }: Timeli
             key={entries[item.index].id}
             onFocusIndex={focusIndex}
             top={item.start}
-            warmUntil={warmUntil}
           />
         ))}
       </div>

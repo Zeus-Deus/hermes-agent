@@ -8,9 +8,10 @@ import { $connection, getSessionOwnerHint } from '@/store/session'
 import { transcriptTailState } from '@/store/transcript-tail'
 
 import { cachedTimelineIndex, fetchTimelineIndex, type TimelineIndex, timelineIndexKey } from './timeline-index'
+import type { TranscriptWindowValue } from './transcript-window'
 
 /** A bounded metadata page after paint; more titles load only on explicit demand. */
-export function useTimelineHistory() {
+export function useTimelineHistory(displayOwner?: TranscriptWindowValue['readScope']) {
   const view = useSessionView()
   const storedId = useStoreSelector(view.$storedId, id => id)
   const runtimeId = useStoreSelector(view.$runtimeId, id => id)
@@ -22,13 +23,16 @@ export function useTimelineHistory() {
 
   const activeProfile = useStoreSelector($activeGatewayProfile, profile => profile)
 
-  const owner = storedId
-    ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
-    : undefined
+  const owner =
+    !displayOwner && storedId
+      ? getSessionOwnerHint(storedId, connectionId ? { connectionId, profile: activeProfile } : undefined)
+      : undefined
 
-  const scope = owner
-    ? { connectionId: owner.connectionId, profile: owner.targetProfile || owner.profile }
-    : (transcriptTailState(storedId)?.profile ?? { connectionId, profile: activeProfile })
+  const scope =
+    displayOwner ??
+    (owner
+      ? { connectionId: owner.connectionId, profile: owner.targetProfile || owner.profile }
+      : (transcriptTailState(storedId)?.profile ?? { connectionId, profile: activeProfile }))
 
   const key = timelineIndexKey(storedId ?? '', scope)
   const [index, setIndex] = useState<{ key: string; value: TimelineIndex } | null>(null)
