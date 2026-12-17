@@ -44,6 +44,8 @@ UNSENT_ATTR = "_codex_persistent_turn_unsent"
 META_PREFIX = "codex.persistent_turn.v1."
 # True on the agent while it builds its iteration-limit summary request.
 SUMMARY_ATTR = "_iteration_summary_request"
+# True on the agent while its custom endpoint's catalog does not confirm the Persistent level it selected.
+UNCONFIRMED_ATTR = "_persistent_unconfirmed"
 # ``failure_reason`` of a turn that ended because the endpoint refused Persistent.
 PERSISTENT_REJECTED = "persistent_rejected"
 PERSISTENT_REJECTED_NOTICE = ("The endpoint rejected Persistent reasoning, so it was turned off for this chat. "
@@ -214,7 +216,8 @@ def request_reasoning(agent: Any, model: Any = None) -> tuple[Any, bool]:
     (``set aside`` is True; the caller keeps it on ``agent._persistent_set_aside``, and
     :func:`apply_codex_persistent_turn` then adds no Persistent items). The selection itself stays: back
     on a route that offers it, the chat's own turns are Persistent again. Every other request sends the
-    agent's own config."""
+    agent's own config. The chat's own turn on a custom Responses endpoint whose catalog does not confirm
+    the level is sent the ordinary effort without being set aside."""
     config = getattr(agent, "reasoning_config", None)
     if not (isinstance(config, dict) and config.get("enabled") is not False
             and str(config.get("effort") or "").strip().lower() == "persistent"):
@@ -223,6 +226,28 @@ def request_reasoning(agent: Any, model: Any = None) -> tuple[Any, bool]:
     from agent.reasoning_effort import route_effort
     offered = route_effort("persistent", getattr(agent, "provider", None), model, getattr(agent, "api_mode", None),
                            getattr(agent, "base_url", None)) == "persistent"
+    if getattr(agent, "provider", None) != "openai-codex" and not _side_request(agent) and (
+            persistent_turn_eligible(agent, model)):
+        # A custom Responses endpoint's own catalog decides, and memory is not the answer the transport
+        # sends on: this process may not have read the catalog yet (a restarted gateway, a chat whose
+        # stored level is Persistent), or holds one past its lifetime that the transport reads again.
+        # Ask as the transport does (an answer still fresh is not fetched twice), so both decide alike.
+        from agent.reasoning_effort import custom_route_offers_persistent_reasoning
+        offered = custom_route_offers_persistent_reasoning(
+            getattr(agent, "provider", None), model, getattr(agent, "api_mode", None),
+            getattr(agent, "base_url", None), ask="all")
+        if not offered:
+            # The chat's own turn is not set aside: it leaves the mode as a level change does (what was
+            # sent is replayed and retired by the removal notices, once), so the request still extends
+            # the previous one, and the chat is Persistent again when the endpoint lists the level again.
+            if getattr(agent, UNCONFIRMED_ATTR, False) is not True:
+                setattr(agent, UNCONFIRMED_ATTR, True)
+                logging.getLogger(__name__).warning(
+                    "%sPersistent reasoning is selected for this chat, but the endpoint's model catalog does "
+                    "not confirm it for %s: sending the chat's ordinary reasoning effort until it does",
+                    getattr(agent, "log_prefix", ""), model)
+            return ordinary_reasoning(model), False
+        setattr(agent, UNCONFIRMED_ATTR, False)
     return (config, False) if offered and not _side_request(agent) else (ordinary_reasoning(model), True)
 
 
@@ -232,10 +257,11 @@ def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tupl
     found = None
     if getattr(agent, "provider", None) != "openai-codex":
         # A custom Responses endpoint: its own catalog, read with its entry's credential (a ``key_cmd``
-        # entry has no key string here). Texts come from that catalog or not at all, never the bundle.
+        # entry has no key string here). Texts come from that catalog or not at all, never the bundle:
+        # a remembered catalog stands in for an unanswered one only when it holds instruction text.
         found = custom_route_persistent(model, provider=getattr(agent, "provider", None) or "custom",
                                         base_url=getattr(agent, "base_url", None), ask="all")
-        if found is None and state.catalog is None:
+        if found is None and not (state.catalog and isinstance(state.catalog[0], str) and state.catalog[0].strip()):
             return "", None
     elif isinstance(token, str) and token:
         try:
