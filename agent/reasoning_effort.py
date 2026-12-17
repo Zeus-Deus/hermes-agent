@@ -417,6 +417,9 @@ def route_supported_efforts(
         return (*supported, *extras) if extras else supported
     explicit = explicit_route_efforts(provider, model, base_url)
     if explicit:
+        # A custom Responses endpoint whose catalog offers Persistent is sent it whatever its entry declares.
+        if "persistent" not in explicit and custom_route_offers_persistent_reasoning(provider, model, api_mode, base_url):
+            return (*explicit, "persistent")
         return explicit
     if route_supports_persistent_reasoning(provider, model, api_mode, base_url) or (
             custom_route_offers_persistent_reasoning(provider, model, api_mode, base_url)):

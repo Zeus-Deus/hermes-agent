@@ -66,6 +66,9 @@ _ROUTE_NEGATIVE_TTL = 300
 _KEY_CMD_SOURCES: dict[tuple[str, str], Any] = {}
 # ``providers.<name>.capabilities.persistent_reasoning: false`` withholds Persistent mode on that endpoint.
 RELAY_PERSISTENT_CAPABILITY = "persistent_reasoning"
+# The longest turn budget an endpoint's catalog may publish: a deadline further away is no deadline, and
+# a number no date can hold would fail every request that renders it.
+_MAX_PERSISTENT_BUDGET_SECONDS = 366 * 86400
 
 
 def clear_route_catalogs() -> None:
@@ -90,8 +93,8 @@ def _published_windows(entries: list[Any]) -> _RouteWindows:
 def _published_persistent(entries: list[Any]) -> _RoutePersistent:
     """Each slug's Persistent texts (``_advertised_persistent_messages``), only where its row lists the
     ``persistent`` level with everything a Persistent turn renders: the instructions, and a budget with
-    its own instructions, a positive ``budget_seconds`` and a deadline template naming ``{{ deadline }}``.
-    None for a slug whose rows disagree, as for windows."""
+    its own instructions, a positive ``budget_seconds`` of at most 366 days and a deadline template naming
+    ``{{ deadline }}``. None for a slug whose rows disagree, as for windows."""
     rows: dict[str, Any] = {}
     disagree = set()
     for entry in entries:
@@ -99,7 +102,8 @@ def _published_persistent(entries: list[Any]) -> _RoutePersistent:
             slug = entry["slug"].strip().lower()
             instructions, budget = _advertised_persistent_messages(entry)
             usable = ("persistent" in (_advertised_reasoning_levels(entry) or ()) and bool((instructions or "").strip())
-                      and budget is not None and bool(budget["instructions"].strip()) and budget["budget_seconds"] > 0
+                      and budget is not None and bool(budget["instructions"].strip())
+                      and 0 < budget["budget_seconds"] <= _MAX_PERSISTENT_BUDGET_SECONDS
                       and "{{ deadline }}" in budget["deadline_template"])
             spec = (instructions, budget) if usable else None
             if rows.setdefault(slug, spec) != spec:
@@ -110,7 +114,7 @@ def _published_persistent(entries: list[Any]) -> _RoutePersistent:
 def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[
         dict[str, frozenset[str]], _RouteWindows, _RoutePersistent, bool]:
     """``(tiers per slug, windows per slug, Persistent per slug, answered)`` from the endpoint's ``/models``
-    catalog; answered is False on failure."""
+    catalog; answered is False on failure, and for an answer that lists no model at all."""
     from agent import model_metadata_http
     from agent.model_metadata import fetch_codex_catalog_entries
     from hermes_cli.urllib_security import url_origin
@@ -136,7 +140,8 @@ def _fetch_route_catalog(base: str, token: str, extra_headers: Any) -> tuple[
                 catalog[entry["slug"].strip()] = tiers
     # Persistent texts become developer instructions: only from the configured endpoint, never a redirect's.
     own = all(url_origin(url) == url_origin(base) for url in answered_from)
-    return catalog, _published_windows(entries), _published_persistent(entries) if own else {}, status == 200
+    return (catalog, _published_windows(entries), _published_persistent(entries) if own else {},
+            status == 200 and bool(entries))
 
 
 def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[
@@ -169,16 +174,24 @@ def _route_catalog(entry: dict[str, Any], *, fetch: bool = True) -> tuple[
     # A token command that failed leaves no credential: never probe its endpoint without one.
     tiers, windows, persistent, answered = (_fetch_route_catalog(base, token, entry.get("extra_headers"))
                                             if token or not command else ({}, {}, {}, False))
+    lifetime = _TTL if answered else _ROUTE_NEGATIVE_TTL
     if not answered and cached:
         # A failed refresh is no newer evidence: a running ``-900k`` session keeps its window (a smaller
         # budget would compact it) and a Persistent chat its mode until a catalog that answers replaces
         # them. Tiers are never kept.
         windows, persistent = cached[2], cached[3]
+    elif cached and any(slug not in persistent for slug in cached[3]):
+        # An answer that no longer publishes Persistent for a model is taken, and asked again soon: an
+        # endpoint that lists the level again minutes later is not held to this answer for the hour.
+        lifetime = _ROUTE_NEGATIVE_TTL
     with _route_lock:
+        latest = _route_catalogs.get(key)
+        if not answered and latest is not None and latest is not cached and latest[0] > time.monotonic():
+            # Another read of this catalog stored its answer while this one failed: that answer stands.
+            return latest[1], latest[2], latest[3]
         if key not in _route_catalogs and len(_route_catalogs) >= _MAX_CATALOGS:
             del _route_catalogs[min(_route_catalogs, key=lambda k: _route_catalogs[k][0])]
-        _route_catalogs[key] = (time.monotonic() + (_TTL if answered else _ROUTE_NEGATIVE_TTL), tiers, windows,
-                                persistent)
+        _route_catalogs[key] = (time.monotonic() + lifetime, tiers, windows, persistent)
     return tiers, windows, persistent
 
 
