@@ -23,6 +23,27 @@ describe('keybinds store persist vs late-registered contributed actions', () => 
     vi.resetModules()
   })
 
+  it('keeps shortcut dispatch and the offered list stable across pane updates, not keybind updates', async () => {
+    const { $comboIndex } = await import('./keybinds')
+    const { registry } = await import('@/contrib/registry')
+    const { $offeredKeybindActions, KEYBINDS_AREA } = await import('@/lib/keybinds/actions')
+    const original = $comboIndex.get()
+    const offered = $offeredKeybindActions.get()
+    const close = registry.register({ area: 'panes', id: 'demo:chat' })
+    expect($comboIndex.get()).toBe(original)
+    expect($offeredKeybindActions.get()).toBe(offered)
+    close()
+    const unload = registry.register({
+      area: KEYBINDS_AREA,
+      id: DEMO_CONTRIBUTION.id,
+      data: { ...DEMO_CONTRIBUTION.data, defaults: ['mod+alt+f7'] }
+    })
+    expect($comboIndex.get().get('mod+alt+f7')).toContain('demo.late')
+    expect($offeredKeybindActions.get().some(action => action.id === 'demo.late')).toBe(true)
+    unload()
+    expect($comboIndex.get().get('mod+alt+f7') ?? []).not.toContain('demo.late')
+  })
+
   it('keeps stored overrides for plugin actions that register after boot', async () => {
     // A plugin-action rebind saved by an earlier session. The plugin has not
     // registered yet at boot, so the id is unknown to `keybindActionCatalog()`.

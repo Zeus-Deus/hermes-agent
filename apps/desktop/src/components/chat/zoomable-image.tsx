@@ -1,6 +1,5 @@
 'use client'
 
-import { useStore } from '@nanostores/react'
 import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useRef, useState } from 'react'
 
 import { Dialog, DialogContent } from '@/components/ui/dialog'
@@ -15,6 +14,8 @@ import {
   NO_LIGHTBOX_NEIGHBORS,
   revealLightboxThumbnail
 } from '@/lib/lightbox-gallery'
+import { useRootAttribute } from '@/lib/root-attribute'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
 
@@ -67,8 +68,8 @@ export function ZoomableImage({
   // streaming re-parse re-mounts AST leaves — which used to close a
   // user-opened lightbox with no gesture (#123018). A remounted row reads the
   // same store and re-presents its own open dialog.
-  const openSrc = useStore($transcriptLightbox)
-  const lightboxOpen = openSrc !== null && openSrc === fullSrc
+  // Only the opening and closing images need to render on a gallery step.
+  const lightboxOpen = useStoreSelector($transcriptLightbox, openSrc => openSrc === fullSrc)
   const canOpen = Boolean(src)
   const anchorRef = useRef<HTMLSpanElement>(null)
   const thumbnailRef = useRef<HTMLButtonElement>(null)
@@ -160,6 +161,8 @@ export function ImageLightbox({
   const openerRef = useRef<HTMLElement | null>(null)
   const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
 
+  useRootAttribute('data-media-lightbox', open)
+
   const step = (target: null | string | undefined) => {
     if (target && gallery) {
       gallery.onStep(target)
@@ -246,6 +249,13 @@ export function ImageLightbox({
           ref={ref}
           style={{ cursor, touchAction: 'none' }}
           {...stageProps}
+          onPointerDown={event => {
+            // Save isn't a pan. Let the press reach Radix's document listener
+            // or it mistakes the next backdrop press for one inside the dialog.
+            if (!(event.target instanceof Element && event.target.closest('button'))) {
+              stageProps.onPointerDown(event)
+            }
+          }}
         >
           <img
             alt={alt ?? ''}
@@ -275,7 +285,6 @@ export function ImageLightbox({
           className="relative z-50 flex items-center gap-1 rounded-full border border-border/70 bg-background/85 p-1 shadow-lg backdrop-blur"
           data-slot="media-lightbox-toolbar"
           onClick={event => event.stopPropagation()}
-          onPointerDown={event => event.stopPropagation()}
         >
           {hasGallery && (
             <ToolbarButton
@@ -360,8 +369,6 @@ export function ImageActionButton({
         event.stopPropagation()
         void onClick()
       }}
-      // The stage pans on pointerdown; pressing Save must not start a pan.
-      onPointerDown={event => event.stopPropagation()}
       style={style}
       type="button"
     >

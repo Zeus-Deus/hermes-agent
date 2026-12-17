@@ -4,24 +4,9 @@ import { type RefObject, useEffect, useRef } from 'react'
  *  shares its height with the sections under it, which grow and shrink as the new chat loads. */
 const SETTLE_MS = 2000
 
-/** The nearest ancestor that scrolls vertically: the sidebar's own list, never the window. */
-function scrollerOf(el: HTMLElement): HTMLElement | null {
-  for (let node = el.parentElement; node; node = node.parentElement) {
-    if (/(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
-      return node
-    }
-  }
-
-  return null
-}
-
 /** Scroll only `el`'s scroller, and only when `el` is not fully in view; it then lands in the
  *  middle, so the list's height changing a little afterwards cannot push it back out. */
-export function revealInScroller(el: HTMLElement, scroller = scrollerOf(el)): void {
-  if (!scroller) {
-    return
-  }
-
+function revealInScroller(el: HTMLElement, scroller: HTMLElement): void {
   const box = el.getBoundingClientRect()
   const view = scroller.getBoundingClientRect()
 
@@ -41,18 +26,22 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
 
   useEffect(() => {
     const el = ref.current
-    const scroller = el && selected ? scrollerOf(el) : null
+    // The agents' FadeScroll already identifies the scroll owner. Walking up
+    // reading overflowY forced layout of the incoming chat during the switch.
+    const scroller = selected ? el?.closest<HTMLElement>('.portal-section-scroll') : null
 
     if (!el || !scroller) {
       return
     }
 
-    revealInScroller(el, scroller)
-
     if (typeof ResizeObserver === 'undefined') {
+      revealInScroller(el, scroller)
+
       return
     }
 
+    // The initial observation is delivered after layout, before paint. This
+    // also avoids measuring a list hidden behind another sidebar.
     const follow = new ResizeObserver(() => revealInScroller(el, scroller))
     const stop = () => follow.disconnect()
     const timer = setTimeout(stop, SETTLE_MS)

@@ -1,5 +1,5 @@
 import { fireEvent, screen } from '@testing-library/react'
-import { act, type ReactNode } from 'react'
+import { act, Profiler, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -229,6 +229,71 @@ describe('TreeGroup', () => {
     })
   })
 
+  it('ignores a workspace title change in another zone but follows its own registration lifetime', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubResizeObserver()
+    const pane = { area: 'panes', id: 'terminal', title: 'Terminal', render: () => <div>Terminal output</div> }
+    const disposeTerminal = registry.register(pane)
+    const other = { area: 'panes', id: 'workspace', title: 'First chat' }
+    const disposeWorkspace = registry.register(other)
+    disposePane = () => {
+      disposeTerminal()
+      disposeWorkspace()
+    }
+    const commit = vi.fn()
+    render(
+      <Profiler id="terminal" onRender={commit}>
+        <TreeGroup node={terminalGroup(false)} />
+      </Profiler>
+    )
+    expect(screen.getByText('Terminal output')).toBeTruthy()
+    commit.mockClear()
+    act(() => {
+      registry.register({ ...other, title: 'Next chat' })
+    })
+    expect(commit).not.toHaveBeenCalled()
+
+    pane.title = 'New terminal title'
+    act(() => {
+      registry.register(pane)
+    })
+    expect(screen.getByText('New terminal title')).toBeTruthy()
+    act(disposeTerminal)
+    expect(screen.queryByText('Terminal output')).toBeNull()
+    act(() => {
+      registry.register(pane)
+    })
+    expect(screen.getByText('Terminal output')).toBeTruthy()
+  })
+
+  it('switches chat tabs without repainting an idle sibling, and keeps its keyboard order current', () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value })
+    stubResizeObserver()
+    const panes = ['session-tile:a', 'session-tile:b', 'session-tile:c']
+    const renderIdle = vi.fn(() => <span>Idle</span>)
+    const disposers = panes.map(id =>
+      registry.register({
+        area: 'panes',
+        data: { placement: 'main', tabLead: id === panes[2] ? renderIdle : undefined },
+        id,
+        render: () => <div>{id}</div>,
+        title: id
+      })
+    )
+    disposePane = () => disposers.forEach(dispose => dispose())
+    const node = { ...terminalGroup(false), active: panes[0], panes }
+    render(<TreeGroup node={node} />)
+    expect(renderIdle).toHaveBeenCalled()
+    renderIdle.mockClear()
+
+    render(<TreeGroup node={{ ...node, active: panes[1] }} />)
+    expect(renderIdle).not.toHaveBeenCalled()
+    const tab = (id: string) => container!.querySelector<HTMLElement>(`[data-tree-tab="${id}"]`)!
+    expect(tab(panes[1]).getAttribute('aria-selected')).toBe('true')
+    render(<TreeGroup node={{ ...node, panes: [panes[1], panes[0], panes[2]] }} />)
+    fireEvent.keyDown(tab(panes[2]), { key: 'ArrowLeft' })
+    expect(globalThis.document.activeElement).toBe(tab(panes[0]))
+  })
 
   it('hides a keep-alive pane through hide/restore while a plain pane still parks', () => {
     const disposeBrowser = registry.register({

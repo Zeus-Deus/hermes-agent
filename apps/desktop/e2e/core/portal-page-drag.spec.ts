@@ -113,6 +113,15 @@ test('a redesign page drags the window across its top band, clear of its control
     // frame itself must take the clicks in the band.
     expect(await region(page, '[data-testid="stripless-zone"] iframe')).toBe('no-drag')
     expect((await strip(page, '[data-testid="strip-zone"]')).region).not.toBe('drag')
+
+    // The OS sees drag regions before the page does. During a modal lock the
+    // very first press on either band must reach outside-click dismissal.
+    await page.evaluate(() => document.body.setAttribute('data-scroll-locked', '1'))
+    expect((await strip(page, CARD)).region).toBe('no-drag')
+    expect((await strip(page, '[data-testid="stripless-zone"]')).region).toBe('no-drag')
+    await page.evaluate(() => document.body.removeAttribute('data-scroll-locked'))
+    expect((await strip(page, CARD)).region).toBe('drag')
+    expect((await strip(page, '[data-testid="stripless-zone"]')).region).toBe('drag')
   } finally {
     await page.close()
   }

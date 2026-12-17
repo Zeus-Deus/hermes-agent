@@ -202,6 +202,32 @@ describe('list post-settle restore vs composer-only resize', () => {
     }
   })
 
+  it.each([0, 5, 800])('respects %ipx of scrollback if the Tasks tray arrives before the first settle frame', up => {
+    const raf = vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(() => 0)
+    const key = 'early-tray'
+    const messages = sessionMessages(key)
+
+    try {
+      if (up) {
+        saveThreadScrollPosition(key, { fromBottom: up, kind: 'offset' })
+      }
+
+      const { container, rerender, unmount } = render(<ScrollHarness messages={messages} sessionKey={key} />)
+      const vp = viewportEl(container)
+      const initialTop = SCROLL_H - CLIENT_H - up
+      expect(vp.scrollTop).toBe(initialTop)
+      // The persisted tail painted first. Its runtime attaches with a tall
+      // Tasks tray, resizing only the viewport before backfill is permitted.
+      rerender(<ScrollHarness isRunning messages={messages} sessionKey={key} />)
+      viewportClientHeight -= 224
+      fireResizeOf(vp, viewportClientHeight)
+      expect(vp.scrollTop).toBe(up ? initialTop : SCROLL_H - viewportClientHeight)
+      unmount()
+    } finally {
+      raf.mockRestore()
+    }
+  })
+
   it('does not rewrite scrollTop when only composer clearance grows; content growth still restores', async () => {
     saveThreadScrollPosition('a', { fromBottom: FROM_BOTTOM, kind: 'offset' })
 
@@ -438,6 +464,61 @@ describe('list post-settle restore vs composer-only resize', () => {
 
     expect(vp.scrollTop).toBe(clampedTop)
     expect(vp.getAttribute('data-following')).toBe('false')
+  })
+
+  it.each([
+    { up: 0, wrap: 0 },
+    { up: 0, wrap: 22 },
+    { up: 5, wrap: 22 }
+  ])('handles the Tasks tray opening before a queued pin scroll ($up px up, $wrap px wrap)', async ({ up, wrap }) => {
+    const { container } = render(
+      <ScrollHarness isRunning messages={sessionMessages('tray-return')} sessionKey="tray-return" />
+    )
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+    await settleScroll(3, 5)
+    viewportScrollHeight += 35
+    fireResizeOf(content, viewportScrollHeight)
+    const pinnedTop = viewportScrollHeight - CLIENT_H
+    expect(vp.scrollTop).toBe(pinnedTop)
+
+    // The busy session binds and its dock takes 224px. A token may wrap
+    // before Chrome delivers the scroll from the last synchronous pin.
+    viewportClientHeight -= 224
+    viewportScrollHeight += wrap
+    act(() => {
+      vp.scrollTop = pinnedTop - up
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    fireResizeOf(vp, viewportClientHeight)
+    expect(vp.scrollTop).toBe(up ? pinnedTop - up : viewportScrollHeight - viewportClientHeight)
+  })
+
+  it.each([0, 1, 5])('distinguishes a queued height clamp from a %ipx scroll up during growth', async gap => {
+    const { container } = render(
+      <ScrollHarness isRunning messages={sessionMessages('live-clamp')} sessionKey="live-clamp" />
+    )
+    const vp = viewportEl(container)
+    const content = contentEl(container)
+    await settleScroll(3, 5)
+    act(() => {
+      vp.dispatchEvent(new Event('scroll'))
+    })
+
+    // Restored code blocks finish laying out. Chromium clamps to the shorter
+    // bottom, but a token arrives before it delivers the queued scroll event.
+    viewportScrollHeight -= 101
+    const clampedTop = viewportScrollHeight - CLIENT_H
+    vp.scrollTop = clampedTop
+    fireResizeOf(content, viewportScrollHeight)
+    viewportScrollHeight += 34
+    act(() => {
+      vp.scrollTop = clampedTop - gap
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    fireResizeOf(content, viewportScrollHeight)
+
+    expect(vp.scrollTop).toBe(gap > 1 ? clampedTop - gap : viewportScrollHeight - CLIENT_H)
   })
 
   it('keeps pinning synchronously when a queued pin scroll event fires after content grew before ResizeObserver', async () => {

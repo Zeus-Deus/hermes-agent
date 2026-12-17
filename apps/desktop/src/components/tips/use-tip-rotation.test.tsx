@@ -1,7 +1,8 @@
-import { act, cleanup, render } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { Link, MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { StableNavigateProvider } from '@/app/stable-navigate'
 import { en } from '@/i18n/en'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { markOnboardingDecided } from '@/store/onboarding-presence'
@@ -36,7 +37,10 @@ function Harness() {
 function mount() {
   return render(
     <MemoryRouter>
-      <Harness />
+      <StableNavigateProvider>
+        <Harness />
+        <Link to="/other-chat">Switch chat</Link>
+      </StableNavigateProvider>
     </MemoryRouter>
   )
 }
@@ -76,7 +80,23 @@ it('offers the update at the first quiet moment despite tutorial settling and co
   expect(api.mock.calls.some(([request]) => 'method' in request && request.method === 'POST')).toBe(false)
 })
 
-it('does not turn the quiet-moment check into constant backend polling', async () => {
+it('keeps the typing grace period when the user switches chats', async () => {
+  $busy.set(true)
+  const view = mount()
+  fireEvent.keyDown(window, { key: 'a' })
+  $busy.set(false)
+  fireEvent.click(view.getByRole('link'))
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3_000)
+  })
+  expect(api).not.toHaveBeenCalled()
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(4_000)
+  })
+  expect($activeTip.get()?.action?.label).toBe('Update now')
+})
+
+it('does not keep measuring the pill or polling the backend when no update is available', async () => {
   api.mockImplementation(async request =>
     request.path.endsWith('/jobs')
       ? { jobs: [] }
@@ -89,8 +109,13 @@ it('does not turn the quiet-moment check into constant backend polling', async (
   )
   mount()
   await act(async () => {
+    await vi.advanceTimersByTimeAsync(1_000)
+  })
+  const geometry = vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockClear()
+  await act(async () => {
     await vi.advanceTimersByTimeAsync(50_000)
   })
+  expect(geometry).not.toHaveBeenCalled()
   expect(api.mock.calls.filter(([request]) => request.path.endsWith('/status'))).toHaveLength(1)
   expect($activeTip.get()).toBeNull()
 })

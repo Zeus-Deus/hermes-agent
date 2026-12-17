@@ -238,11 +238,52 @@ test('Webapp pages older messages by before_cursor without drift under live appe
 
       const sessionButton = page.getByRole('button', { name: new RegExp(SESSION_TITLE) }).first()
       await expect(sessionButton).toBeVisible({ timeout: 120_000 })
+      // The small first paint can fit without a scrollbar. A zero bottom gap
+      // alone doesn't prove the reply stayed put when history filled in.
+      const landing = await page.evaluateHandle(() => {
+        const offsets: number[] = []
+        let frame = 0
+        const measure = () => {
+          const row = [...document.querySelectorAll('[data-slot="aui_assistant-message-root"]')].find(
+            node =>
+              node.textContent?.includes('SEG3_MSG_099 latest segment') &&
+              node.checkVisibility({ visibilityProperty: true })
+          )
+          const viewport = row?.closest('[data-slot="aui_thread-viewport"]')
+
+          if (row && viewport && !viewport.closest('[data-session-switching], [inert]')) {
+            offsets.push(viewport.getBoundingClientRect().bottom - row.getBoundingClientRect().bottom)
+          }
+
+          frame = requestAnimationFrame(measure)
+        }
+
+        measure()
+        return () => {
+          cancelAnimationFrame(frame)
+          return offsets
+        }
+      })
       await sessionButton.click()
 
       // Page 1 (latest 120 of 300: SEG2_MSG_080..SEG2_MSG_099 + SEG3_MSG_000..SEG3_MSG_099)
       await expect(page.getByText('SEG3_MSG_099 latest segment')).toBeVisible({ timeout: 30_000 })
       await expect.poll(() => messagePages.length, { timeout: 15_000 }).toBeGreaterThan(0)
+      await expect(page.locator('[data-slot="aui_message-group"]').nth(10)).toBeAttached()
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      const offsets = await landing.evaluate(stop => stop())
+      await landing.dispose()
+      expect(offsets.length).toBeGreaterThan(0)
+      expect(Math.max(...offsets) - Math.min(...offsets), 'visible reply moved during backfill').toBeLessThan(3)
+
+      // The timeline sits beside the scroller. A draft wrap or a Tasks row
+      // must resize the viewport without pushing the measurement into every tick.
+      const bar = page.locator('[data-slot="timeline-bar"]').first()
+      await expect(bar).toBeAttached()
+      const dockHeight = await bar.evaluate(tick =>
+        getComputedStyle(tick).getPropertyValue('--composer-measured-height')
+      )
+      expect(dockHeight).toBe('')
 
       const firstPage = messagePages[0]!
       expect(firstPage.url).toContain('order=latest')

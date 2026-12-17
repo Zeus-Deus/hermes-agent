@@ -84,6 +84,7 @@ test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp 
           async () =>
             page.evaluate(() => {
               const dock = document.querySelector<HTMLElement>('[data-slot="composer-dock"]')!
+              const dockContent = dock.querySelector<HTMLElement>('[data-slot="composer-surface"]')!
               const jumpButton = document.querySelector<HTMLElement>('.thread-jump-button')!
               const prompt = document.querySelector<HTMLElement>('[data-slot="aui_user-message-root"]')!
               const edge = document.querySelector<HTMLElement>('[data-slot="aui_sticky-prompt-edge"]')!
@@ -106,6 +107,11 @@ test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp 
 
               return {
                 childInheritsClip: childClip === hostClip || Number.parseFloat(childClip) !== 0,
+                // A wrap must move the jump button without restyling the dock's
+                // own controls and task rows with their parent's measurements.
+                dockInheritsHeight: Boolean(
+                  getComputedStyle(dockContent).getPropertyValue('--composer-measured-height')
+                ),
                 edgeDelta: Math.abs(edgeRect.top - promptRect.bottom),
                 jumpGap: Math.abs(dockRect.top - jumpRect.bottom),
                 replyClippedAbovePromptEdge: !(hitAbovePromptEdge && reply.contains(hitAbovePromptEdge)),
@@ -116,6 +122,7 @@ test('sticky-prompt clip, edge fade, and jump button stay aligned across Webapp 
         )
         .toEqual({
           childInheritsClip: false,
+          dockInheritsHeight: false,
           edgeDelta: expect.any(Number),
           jumpGap: expect.any(Number),
           replyClippedAbovePromptEdge: true,

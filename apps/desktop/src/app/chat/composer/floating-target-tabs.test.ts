@@ -88,6 +88,34 @@ describe('session tab keyboard focus ownership', () => {
     expect(getActiveComposer('focus')).toBe('main')
   })
 
+  it('lets keyboard navigation move between timeline ticks without focusing the editor', () => {
+    const transcript = document.createElement('div')
+    transcript.dataset.chatSurface = ''
+    transcript.dataset.composerSurfaceId = 'chat'
+    const ticks = [0, 1].map(index => {
+      const tick = document.createElement('button')
+      tick.dataset.timelineIndex = String(index)
+      transcript.append(tick)
+
+      return tick
+    })
+    const host = document.createElement('div')
+    host.dataset.composerOwner = 'chat'
+    const editor = document.createElement('div')
+    editor.dataset.slot = 'composer-rich-input'
+    editor.tabIndex = -1
+    host.append(editor)
+    document.body.append(transcript, host)
+    unregister.push(registerFloatingComposer('chat', { groupId: 'zone', target: 'main' }))
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))
+    ticks[0]!.focus()
+    expect(document.activeElement).toBe(ticks[0])
+    ticks[0]!.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }))
+    ticks[1]!.focus()
+    expect(document.activeElement).toBe(ticks[1])
+  })
+
   it('ignores immediate tiny pointermove bounce-back caused by a layout shift, while allowing clicks and deliberate moves', () => {
     const mountSurface = (id: string, target: string) => {
       const zone = document.createElement('div')

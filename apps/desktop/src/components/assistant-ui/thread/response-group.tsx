@@ -1,4 +1,4 @@
-import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
+import { ThreadPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use, useMemo } from 'react'
 
@@ -19,6 +19,7 @@ import {
   turnWorkRow,
   TurnWorkSummary
 } from './turn-work-fold'
+import { useTranscriptSelector } from './use-transcript-selector'
 import { VoiceSpokenLines } from './voice-spoken-lines'
 
 interface GroupMessage {
@@ -142,12 +143,12 @@ export const ResponseMessages = memo(
   function ResponseMessages({ components, ids }: ResponseMessagesProps) {
     // Captions are kept per chat (a branch shares its parent's prompt ids, not its stored id).
     const chatId = useStore(useSessionView().$transcriptStoredId)
-    const signature = useAuiState(s => {
-      const receipted = receiptRows(s.thread.messages, message => responseMessageRole(message) === 'user')
+    const signature = useTranscriptSelector(({ messages }) => {
+      const receipted = receiptRows(messages, message => responseMessageRole(message) === 'user')
 
       return JSON.stringify(
         ids.flatMap(id => {
-          const message = messageById(s.thread.messages, id)
+          const message = messageById(messages, id)
 
           // A history replacement can notify this row before its parent updates ids.
           return message
@@ -159,7 +160,7 @@ export const ResponseMessages = memo(
                   rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
                   ...(message.role === 'system' &&
                     REVIEW_NOTICE_RE.test(messageContentText(message.content)) && { review: true }),
-                  ...(message.role === 'user' && voiceSlot(s.thread.messages, message))
+                  ...(message.role === 'user' && voiceSlot(messages, message))
                 }
               ]
             : []
@@ -328,13 +329,8 @@ export function responseTurnWorkFoldSignature(
  * messages inside it (their elements come from the parent, unchanged).
  */
 function useTurnWorkFold(ids: readonly string[], promptId?: string): null | TurnWorkFold {
-  const signature = useAuiState(s =>
-    responseTurnWorkFoldSignature(
-      s.thread.messages,
-      ids,
-      promptId,
-      s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
-    )
+  const signature = useTranscriptSelector(({ isRunning, messages }) =>
+    responseTurnWorkFoldSignature(messages, ids, promptId, isRunning ? messages.at(-1)?.id : undefined)
   )
 
   return useMemo(() => (signature ? (JSON.parse(signature) as TurnWorkFold) : null), [signature])

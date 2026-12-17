@@ -71,7 +71,9 @@ export function useDurableStatusItems(sessionId: null | string, target: DurableS
       (boundStoredId === durableId || lineageAliases(durableId, $sessions.get()).includes(boundStoredId))
     )
   )
-  const ownsRuntime = runtimeBelongsToRoute && (boundStoredId === null || sameStoredConversation)
+  // An overlay with no selected chat (e.g. Settings) has no durable target
+  // to contradict its runtime. New Chat explicitly rejects it above.
+  const ownsRuntime = runtimeBelongsToRoute && (durableId === null || boundStoredId === null || sameStoredConversation)
   const items = useMemo(
     () =>
       mergeStatusItems(ownsRuntime ? runtimeItems : [], durableItems, {

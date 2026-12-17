@@ -247,7 +247,9 @@ def volatile_inventory(cwd) -> dict:
         from hermes_cli.banner import get_update_result
         from hermes_cli.config import recommended_update_command
         _start_update_prefetch()
-        fields["update_behind"] = get_update_result(timeout=0.5)
+        # A session attach must not wait on a passive network probe, even
+        # on an inventory cache hit. The next snapshot picks up its result.
+        fields["update_behind"] = get_update_result(timeout=0)
         fields["update_command"] = recommended_update_command()
     return fields
 

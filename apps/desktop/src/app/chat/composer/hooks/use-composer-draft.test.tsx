@@ -89,6 +89,25 @@ describe('useComposerDraft — attachment scope stays coherent with the committe
     $connection.set(null)
   })
 
+  it('restores text without waking attachment consumers on an empty-to-empty switch', () => {
+    stashSessionDraft('session-B', 'second draft', [])
+    const text = vi.fn()
+    const view = (key: string) => (
+      <ProbeHarness activeQueueSessionKey={key} onLayoutSnapshot={vi.fn()} onTextSnapshot={text} sessionId={key} />
+    )
+    const { rerender } = render(view('session-A'))
+    const changed = vi.fn()
+    const stop = mainComposerScope.$attachments.listen(changed)
+
+    try {
+      rerender(view('session-B'))
+      expect(text).toHaveBeenLastCalledWith('second draft')
+      expect(changed).not.toHaveBeenCalled()
+    } finally {
+      stop()
+    }
+  })
+
   it('clears the outgoing session attachments by the layout phase right after switching sessions', () => {
     const attachmentA: ComposerAttachment = { id: 'url-A', kind: 'url', label: 'A' }
     stashSessionDraft('session-A', 'hi from A', [attachmentA])
@@ -598,6 +617,27 @@ describe('useComposerDraft — same-draft scope rekey preserves only the focused
       rerender: (activeScope: string) => rendered.rerender(<DraftHarness activeScope={activeScope} />)
     }
   }
+
+  it('leaves the document selection alone when switching between empty drafts', () => {
+    const view = renderDraft('lineage-root')
+    const editor = view.draft.editorRef.current!
+    const selected = editor.ownerDocument.createTextNode('selected outside the composer')
+    editor.ownerDocument.body.append(selected)
+
+    try {
+      editor.blur()
+      markActiveComposer('main')
+      const selection = window.getSelection()!
+      selection.setBaseAndExtent(selected, 0, selected, selected.length)
+      expect(selection.toString()).toBe(selected.data)
+      view.rerender('runtime-tip')
+
+      expect(selection.toString()).toBe(selected.data)
+      expect(editor.hasAttribute('data-empty')).toBe(true)
+    } finally {
+      selected.remove()
+    }
+  })
 
   it('keeps the caret when reconciliation rekeys an unchanged focused draft', () => {
     stashSessionDraft('lineage-root', 'alpha beta', [])

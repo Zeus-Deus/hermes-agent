@@ -8,6 +8,7 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
+import * as resize from '@/hooks/use-resize-observer'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { setInterfaceMode } from '@/store/interface-mode'
@@ -841,7 +842,13 @@ describe('active running indicators (HADESK-284)', () => {
 
     const isTitle = (el: Element) => el.getAttribute('data-slot') === 'session-title'
 
+    const observe = vi.spyOn(resize, 'useResizeObserver')
+    const titleMeasurements: number[] = []
     vi.spyOn(Element.prototype, 'clientWidth', 'get').mockImplementation(function (this: Element) {
+      if (isTitle(this)) {
+        titleMeasurements.push(titleWidth(this))
+      }
+
       return isTitle(this) ? titleWidth(this) : 0
     })
     vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
@@ -852,6 +859,17 @@ describe('active running indicators (HADESK-284)', () => {
       const { container } = mount([session])
       const title = container.querySelector<HTMLElement>('[data-slot="session-title"]')!
       expect(title.classList.contains('portal-title-reveal')).toBe(false)
+      expect(titleMeasurements).toEqual([])
+      const measure = observe.mock.calls.find(([, ref]) => ref?.current === title)?.[0]
+      measure?.([
+        {
+          borderBoxSize: [],
+          contentBoxSize: [],
+          contentRect: new DOMRect(0, 0, titleWidth(title), 20),
+          devicePixelContentBoxSize: [],
+          target: title
+        }
+      ])
 
       act(() => publishSessionState('rt-reveal-1', { ...createClientSessionState('reveal-1'), busy: false }))
 

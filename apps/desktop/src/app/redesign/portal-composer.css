@@ -96,7 +96,9 @@
   padding-bottom: 2px;
 }
 
-:root[data-shell='portal'] .portal-composer-edge + [aria-hidden] {
+/* Match the backing shared by chat and room composers, not every aria-hidden portal sibling
+   that a dialog adds to the body (see page-hero.css). */
+:root[data-shell='portal'] .portal-composer-edge + .composer-input-backing {
   bottom: 2px;
 }
 

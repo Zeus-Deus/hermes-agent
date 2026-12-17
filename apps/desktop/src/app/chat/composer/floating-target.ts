@@ -258,10 +258,10 @@ function trackFocus(event: FocusEvent) {
     return
   }
 
-  // Navigation selects the recipient without moving the caret. Tab headers
-  // must update the owning split too, while retaining their roving focus.
+  // Tab headers and timeline ticks move focus with arrows (sometimes after
+  // a virtual range mounts). Select their split without stealing that focus.
   if (
-    target.closest('[role="tab"]') ||
+    target.closest('[role="tab"], [data-timeline-index]') ||
     isTouchInteraction() ||
     keyboardNavigation ||
     fromFloatingLayer ||

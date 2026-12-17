@@ -628,6 +628,27 @@ describe('caret reveal after programmatic inserts', () => {
     expect(composerPlainText(editor)).toContain('line 29')
   })
 
+  it('moves a selection to the end without clearing it first or resetting an already positioned caret', () => {
+    const editor = overflowingEditor(200)
+    editor.append('draft', document.createElement('br'))
+    const selection = window.getSelection()!
+    selection.selectAllChildren(editor)
+    const clear = vi.spyOn(selection, 'removeAllRanges')
+
+    placeCaretEnd(editor)
+    expect(selection.isCollapsed).toBe(true)
+    expect(selection.focusNode).toBe(editor)
+    expect(selection.focusOffset).toBe(editor.childNodes.length)
+    const caret = selection.getRangeAt(0)
+    // The editor can scroll away without the caret moving. It must still be revealed.
+    editor.scrollTop = 0
+    placeCaretEnd(editor)
+
+    expect(selection.getRangeAt(0)).toBe(caret)
+    expect(clear).not.toHaveBeenCalled()
+    expect(editor.scrollTop).toBe(120)
+  })
+
   it('scrolls to the caret when a repaint parks it at the end (voice transcript)', () => {
     const editor = overflowingEditor(300)
 

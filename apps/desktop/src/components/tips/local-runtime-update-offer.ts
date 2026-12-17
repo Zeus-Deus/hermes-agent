@@ -43,7 +43,11 @@ const closeWhenBusy = (): void => {
 queryClient.getQueryCache().subscribe(closeWhenBusy)
 queryClient.getMutationCache().subscribe(closeWhenBusy)
 
-export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocalModels: () => void): boolean {
+export function offerLocalRuntimeUpdateTip(
+  copy: Translations['tips'],
+  openLocalModels: () => void,
+  canOffer: () => boolean
+): boolean {
   if (
     !$localModelsEnabled.get() ||
     !$tipsEnabled.get() ||
@@ -60,6 +64,10 @@ export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocal
   }
 
   if (!snapshot) {
+    if (!canOffer()) {
+      return false
+    }
+
     if (!pending) {
       pending = true
       const request = generation
@@ -97,7 +105,8 @@ export function offerLocalRuntimeUpdateTip(copy: Translations['tips'], openLocal
 
   const tipId = `local-runtime-update:${status.configured_tag}`
 
-  if ($retiredTips.get().includes(tipId) || !localTipDue(Date.now(), $tipShownAt.get()[tipId])) {
+  // Hit testing the pill forces layout. A cached negative answer needs no DOM read.
+  if ($retiredTips.get().includes(tipId) || !localTipDue(Date.now(), $tipShownAt.get()[tipId]) || !canOffer()) {
     return false
   }
 

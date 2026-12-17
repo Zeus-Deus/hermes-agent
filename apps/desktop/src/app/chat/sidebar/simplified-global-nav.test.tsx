@@ -284,6 +284,19 @@ it('follows the focused chat tile instead of the workspace page underneath it', 
   expect(chats.hasAttribute('aria-current')).toBe(false)
 })
 
+it('keeps the rail glyphs mounted across chat switches and returns to the latest selection', () => {
+  $selectedStoredSessionId.set('first')
+  const navigate = mount('/settings')
+  const glyph = () => screen.getByRole('button', { name: 'Hermes Market' }).querySelector('.codicon-plug')
+  const before = glyph()
+  expect(before).not.toBeNull()
+
+  act(() => $selectedStoredSessionId.set('second'))
+  expect(glyph()).toBe(before)
+  fireEvent.click(screen.getByRole('button', { name: 'Chats' }))
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ route: sessionRoute('second') }))
+})
+
 it('leaves an overlay for the chat from Chats while a chat tile has focus', () => {
   $selectedStoredSessionId.set('main-chat')
   $layoutTree.set(

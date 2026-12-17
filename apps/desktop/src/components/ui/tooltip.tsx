@@ -14,13 +14,13 @@ import { TOOLTIP_PLACEMENTS, type TooltipPlacement } from './tooltip-placement'
 /** Default hover-open delay for `Tip`. Below 150ms a passing cursor still
  *  opens the tip; above 250ms an intentional hover feels broken. Call sites
  *  that need an instant tip pass `delayDuration={0}`. */
-const TIP_DELAY_MS = 200
+export const TIP_DELAY_MS = 200
 
 /** After a tip closes, this window stays warm: the next trigger opens
  *  instantly (Radix `skipDelayDuration`). Long enough to cover the move
  *  between adjacent chrome, short enough that a hover a second later waits
  *  again. */
-const TIP_SKIP_DELAY_MS = 300
+export const TIP_SKIP_DELAY_MS = 300
 
 /** The composer's deliberate-hover delay (HADESK-378): long enough that a passing cursor never
  *  flashes a tip, short enough that an intentional hover reads as answered. */

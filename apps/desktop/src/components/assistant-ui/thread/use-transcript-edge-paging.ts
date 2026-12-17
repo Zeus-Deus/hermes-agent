@@ -215,7 +215,7 @@ export function useTranscriptEdgePaging({
       onThreadPageScrollRequest(direction => {
         const el = scrollRef.current
 
-        if (!el) {
+        if (!paneVisible || !el) {
           return
         }
 
@@ -283,6 +283,7 @@ export function useTranscriptEdgePaging({
       loadSettledRef,
       newerAvailable,
       olderAvailable,
+      paneVisible,
       requestToLatest,
       restoreFromBottomRef,
       scrollRef,
@@ -302,7 +303,7 @@ export function useTranscriptEdgePaging({
   useEffect(() => {
     const el = scrollRef.current
 
-    if (!el) {
+    if (!paneVisible || !el) {
       return
     }
 
@@ -463,6 +464,7 @@ export function useTranscriptEdgePaging({
     loadSettledRef,
     newerAvailable,
     olderAvailable,
+    paneVisible,
     requestToLatest,
     restoreFromBottomRef,
     scrollRef,

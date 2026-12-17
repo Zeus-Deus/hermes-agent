@@ -1,12 +1,13 @@
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
 import { useLayoutEffect, useRef } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { type DiffLine, FileDiffPanel } from './diff-lines'
 import SyntaxDiff from './syntax-diff'
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
 })
 
 const LINES: DiffLine[] = [
@@ -16,6 +17,36 @@ const LINES: DiffLine[] = [
 ]
 
 describe('SyntaxDiff', () => {
+  it('keeps unseen code searchable without a row box per line and highlights the scrolled-to end', async () => {
+    let reveal: () => void = () => {}
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          reveal = () => callback([{ isIntersecting: true } as IntersectionObserverEntry], this as never)
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    )
+    const lines: DiffLine[] = Array.from({ length: 240 }, (_, i) => ({
+      kind: i === 75 ? 'remove' : 'add',
+      text: i === 48 || i === 79 ? '' : `const x${i} = ${i}`
+    }))
+    const text = lines.map(line => line.text).join('\n')
+    const { container } = render(<SyntaxDiff language="typescript" lines={lines} />)
+
+    expect(container.textContent).toBe(text)
+    expect(container.querySelectorAll('.line').length).toBeLessThan(60)
+    expect(container.querySelector('.line')?.firstElementChild).toBeTruthy()
+
+    await act(async () => reveal())
+    expect(container.textContent).toBe(text)
+    expect(container.querySelectorAll('.line')[75].className).toContain('bg-(--ui-diff-remove-background)')
+    expect(Array.from(container.querySelectorAll('.line')).at(-1)?.firstElementChild).toBeTruthy()
+  })
+
   it('renders one tinted, highlighted .line per diff row', () => {
     const { container } = render(<SyntaxDiff language="typescript" lines={LINES} />)
     const rows = container.querySelectorAll('pre.shiki > code > span.line')

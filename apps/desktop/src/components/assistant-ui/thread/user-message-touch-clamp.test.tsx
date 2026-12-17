@@ -122,6 +122,26 @@ describe('touch user bubble clamp', () => {
     expect(screen.queryByRole('button', { name: 'Expand message' })).toBeNull()
   })
 
+  it('does not dirty the prompt subtree when the observed text still fits', async () => {
+    stubClampMaxHeight('92px')
+    renderTouchThread()
+    const text = await screen.findByText(PROMPT)
+    const body = text.closest<HTMLElement>('.sticky-human-clamp')!
+    const changes = new MutationObserver(() => {})
+    changes.observe(body, { attributeFilter: ['class', 'style'] })
+
+    try {
+      layOutPrompt(20)
+      layOutPrompt(48)
+      expect(changes.takeRecords().map(record => record.attributeName)).toEqual([])
+      expect(body.dataset.clamped).toBeUndefined()
+      layOutPrompt(120)
+      expect(body.dataset.clamped).toBe('true')
+    } finally {
+      changes.disconnect()
+    }
+  })
+
   // Reading scrollHeight outside ResizeObserver timing forces a layout, and the
   // observer delivers every bubble's size at once: a read per bubble between the
   // style writes turns one delivery into a reflow cascade.

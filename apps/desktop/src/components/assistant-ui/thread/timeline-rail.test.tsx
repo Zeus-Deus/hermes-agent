@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { TimelineRail } from './timeline-rail'
 
-vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => children }))
+vi.mock(import('@/components/ui/tooltip'), async importOriginal => ({
+  ...(await importOriginal()),
+  Tip: ({ children }: { children: ReactNode }) => <>{children}</>
+}))
 
 let roCallbacks: Array<(entries: Array<{ contentRect: { height: number; width: number } }>) => void> = []
 
@@ -57,6 +60,25 @@ describe('TimelineRail', () => {
     expect(view.container.querySelectorAll('button').length).toBeLessThan(60)
   })
 
+  it('mounts without forcing chat layout and fills the actual viewport when measured', () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+    const height = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get')
+    const { container } = render(<TimelineRail activeIndex={0} entries={entries} loadingId={null} onJump={vi.fn()} />)
+
+    expect(width).not.toHaveBeenCalled()
+    expect(height).not.toHaveBeenCalled()
+    expect(HTMLElement.prototype.scrollTo).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-timeline-index="80"]')).toBeNull()
+
+    act(() => {
+      for (const cb of roCallbacks) {
+        cb([{ contentRect: { height: 630, width: 48 } }])
+      }
+    })
+    expect(container.querySelector('[data-timeline-index="80"]')).not.toBeNull()
+    expect(container.querySelectorAll('button').length).toBeLessThan(100)
+  })
+
   it('keeps the active bar compact without hover and routes selection by stable ID', () => {
     const onJump = vi.fn()
     render(<TimelineRail activeIndex={0} entries={entries} loadingId={null} onJump={onJump} />)
@@ -66,6 +88,49 @@ describe('TimelineRail', () => {
     expect(active.getAttribute('aria-current')).toBe('location')
     fireEvent.click(active)
     expect(onJump).toHaveBeenCalledWith('message-0')
+  })
+
+  it('does not replay a completed arrow move when the active tick changes after focus left', () => {
+    const rail = (activeIndex: number) => (
+      <>
+        <TimelineRail activeIndex={activeIndex} entries={entries} loadingId={null} onJump={vi.fn()} />
+        <textarea />
+      </>
+    )
+    const view = render(rail(0))
+    const first = screen.getByRole('button', { name: 'Message 0' })
+    const editor = screen.getByRole('textbox')
+    act(() => first.focus())
+    fireEvent.keyDown(first, { key: 'ArrowDown' })
+    expect(first.ownerDocument.activeElement).toBe(screen.getByRole('button', { name: 'Message 1' }))
+
+    act(() => editor.focus())
+    view.rerender(rail(2))
+    expect(editor.ownerDocument.activeElement).toBe(editor)
+  })
+
+  it('updates the jump destination without repainting unchanged previews', () => {
+    const preview = vi.fn(() => 'First prompt')
+    const prompts = [
+      {
+        id: 'first',
+        get preview() {
+          return preview()
+        }
+      }
+    ]
+    const before = vi.fn()
+    const after = vi.fn()
+    const view = render(<TimelineRail activeIndex={0} entries={prompts} loadingId={null} onJump={before} />)
+    const tick = screen.getByRole('button', { name: 'First prompt' })
+    expect(preview).toHaveBeenCalled()
+    preview.mockClear()
+
+    view.rerender(<TimelineRail activeIndex={0} entries={prompts} loadingId={null} onJump={after} />)
+    expect(preview).not.toHaveBeenCalled()
+    fireEvent.click(tick)
+    expect(after).toHaveBeenCalledWith('first')
+    expect(before).not.toHaveBeenCalled()
   })
 
   it('scrolls the active tick into view on a cached-pitch remount after the first resize', async () => {

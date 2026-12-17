@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   holdSessionSwitching,
+  releaseHiddenTranscriptCaret,
   SESSION_SWITCHING_ATTRIBUTE,
   SESSION_SWITCHING_SAFETY_MS
 } from './session-switching'
@@ -15,6 +16,24 @@ function surfaceWithChild() {
 
   return { surface, child }
 }
+
+it('does not force selection layout while hiding a pane that does not own the caret', () => {
+  const { surface, child } = surfaceWithChild()
+  document.body.append(surface)
+  const selection = document.getSelection()!
+  selection.collapse(surface, 0)
+  const collapsed = vi.spyOn(selection, 'isCollapsed', 'get')
+
+  try {
+    releaseHiddenTranscriptCaret(child)
+    expect(collapsed).not.toHaveBeenCalled()
+    expect(selection.anchorNode).toBe(surface)
+  } finally {
+    collapsed.mockRestore()
+    selection.removeAllRanges()
+    surface.remove()
+  }
+})
 
 describe('holdSessionSwitching', () => {
   beforeEach(() => {

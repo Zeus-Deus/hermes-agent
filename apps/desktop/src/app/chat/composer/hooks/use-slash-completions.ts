@@ -15,6 +15,7 @@ import {
   isDesktopSlashExtensionCommand,
   isDesktopSlashSuggestionWithOptions,
   rankSkillCommands,
+  rememberDesktopCommandsCatalog,
   slashCompletionGroup
 } from '@/lib/desktop-slash-commands'
 import { $slashCompletionsEpoch, cachedSlashCompletion, hasCachedSlashCompletion } from '@/lib/slash-completion-cache'
@@ -111,7 +112,9 @@ export function useSlashCompletions(options: {
       requestCompletion<CommandsCatalogLike>(gateway, owner, 'commands.catalog', sessionParams)
     )
       .then(catalog => {
-        filterDesktopCommandsCatalog(catalog, sessionId)
+        // Space/Enter need the session's raw command metadata. Build and
+        // translate the suggestion rows only when the popover requests them.
+        rememberDesktopCommandsCatalog(catalog, sessionId)
       })
       .catch(() => {
         // Next keystroke retries; don't block the composer on a warm-up miss.

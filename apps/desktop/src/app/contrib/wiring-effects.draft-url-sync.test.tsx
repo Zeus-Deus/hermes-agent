@@ -32,8 +32,10 @@ vi.mock('@/store/notifications', async importOriginal => ({
 
 import {
   $activeGatewayProfile,
+  freshSessionServed,
   newSessionInAgent,
   newSessionInProfile,
+  requestFreshSession,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 
@@ -144,6 +146,30 @@ afterEach(async () => {
   window.history.replaceState(null, '', '/#/')
 })
 
+
+describe('useFreshSessionRequest', () => {
+  it('clears the outgoing chat in the navigation event and acknowledges one reset after the commit', async () => {
+    const reset = vi.fn()
+
+    function Controller() {
+      useFreshSessionRequest(reset)
+
+      return null
+    }
+
+    render(<Controller />)
+    expect(reset).not.toHaveBeenCalled()
+
+    act(() => {
+      requestFreshSession()
+      // The SDK updates the hash in this same event. A passive reset would
+      // first commit the new URL with the outgoing chat still selected.
+      expect(reset).toHaveBeenCalledWith({ preserveProfileSwitch: true })
+    })
+    await freshSessionServed()
+    expect(reset).toHaveBeenCalledTimes(1)
+  })
+})
 
 describe('useBrowserDraftUrlSync', () => {
   it('updates ?profile= for local picks and #/?connection=...&profile=... for remote picks', async () => {

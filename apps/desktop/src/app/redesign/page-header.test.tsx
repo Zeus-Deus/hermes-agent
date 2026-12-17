@@ -56,6 +56,35 @@ it('names the page and exposes its tabs as one tab list with a single selected t
   expect(screen.getByRole('tab', { name: /Skills/ }).getAttribute('aria-selected')).toBe('false')
 })
 
+it('positions the underline from the first observed layout without forcing the catalog to lay out on mount', () => {
+  let resize!: () => void
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resize = callback
+      }
+      observe() {}
+      disconnect() {}
+    }
+  )
+  const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(80)
+
+  try {
+    const { container } = render(<PageTabs label="Market" onChange={vi.fn()} tabs={TABS} value="skills" />)
+    expect(width).not.toHaveBeenCalled()
+    act(() => resize())
+    const indicator = () => container.querySelector<HTMLElement>('[data-slot="page-tabs-indicator"]')
+    expect(indicator()?.style.getPropertyValue('--tab-indicator-width')).toBe('80px')
+
+    width.mockReturnValue(96)
+    act(() => resize())
+    expect(indicator()?.style.getPropertyValue('--tab-indicator-width')).toBe('96px')
+  } finally {
+    width.mockRestore()
+  }
+})
+
 it('orders the H1, description and actions so a narrow pane stacks them title-first', () => {
   const { container } = render(
     <PageHeader

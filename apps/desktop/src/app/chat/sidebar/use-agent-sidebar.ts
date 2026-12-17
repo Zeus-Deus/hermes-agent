@@ -1,5 +1,14 @@
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  type ComponentProps,
+  type SetStateAction,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -337,34 +346,37 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
     id && pinnedBase.some(row => row.id === id) ? id : null
   )
-  const ambiguousIds = useMemo(
-    () => ambiguousSessionIds([...all, ...rows], ambientOwner),
-    [all, ambientOwner, rows]
-  )
+  const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows], ambientOwner), [all, ambientOwner, rows])
+  // Rows invoke these at event time. Keep their props steady as the draft
+  // list changes, but use the last committed search, writer and resume route.
+  const rowActions = useRef({ resume: props.onResumeSession, update: updateRow })
+  useLayoutEffect(() => {
+    rowActions.current = { resume: props.onResumeSession, update: updateRow }
+  })
+  const onResumeSession = useCallback((id: string, row?: SessionInfo) => {
+    if (row?.provisional) {
+      openProvisionalChat(row.id)
+
+      return
+    }
+
+    rowActions.current.resume(id, row)
+  }, [])
+  const onUpdate = useCallback((row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
+    void rowActions.current.update(row, field, value)
+  }, [])
   const shared = {
     contextSessions: all,
     searching: Boolean(query.trim()),
     markArchived: !showArchived,
     pinnedIds,
     pinPending: pinWrites.pending,
-    onResumeSession: (id: string, row?: SessionInfo) => {
-      // A provisional row has no stored conversation to resume: it fronts the
-      // draft tab (or main workspace) that already owns the unsent prompt.
-      if (row?.provisional) {
-        openProvisionalChat(row.id)
-
-        return
-      }
-
-      props.onResumeSession(id, row)
-    },
+    onResumeSession,
     onDeleteSession: props.onDeleteSession,
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,
     ambiguousIds,
-    onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => {
-      void updateRow(row, field, value)
-    }
+    onUpdate
   }
 
   async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {

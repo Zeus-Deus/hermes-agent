@@ -1,5 +1,6 @@
 import { type CSSProperties, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { useResizeObserver } from '@/hooks/use-resize-observer'
 import type { Translations } from '@/i18n'
 import type { InterfaceMode } from '@/store/interface-mode'
 import type { SessionDotState } from '@/store/session-dot-state'
@@ -82,10 +83,13 @@ interface PendingReveal {
  *  when the trailing status label shrinks (HADESK-284 § 2). */
 export function useTitleRevealMask() {
   const titleRef = useRef<HTMLSpanElement | null>(null)
-  // The title's width as of the row's last commit. The label calls `onTransitionStart` from a layout
-  // effect of the commit that already laid out its new, shorter text, so the title has widened by then;
-  // the width to reveal from is this record, taken before the label changed.
+  // Keep the last painted width, including sidebar resizes. The label's layout effect
+  // sees the old width before the observer delivers the new one. Measuring every
+  // row synchronously on selection would also lay out the switching transcript.
   const committedWidthRef = useRef(0)
+  useResizeObserver(([entry]) => {
+    committedWidthRef.current = entry ? Math.round(entry.contentRect.width) : (titleRef.current?.clientWidth ?? 0)
+  }, titleRef)
   const [pending, setPending] = useState<PendingReveal | null>(null)
   const [reveal, setReveal] = useState<RevealState | null>(null)
 
@@ -114,12 +118,6 @@ export function useTitleRevealMask() {
       setReveal({ delayMs: pending.delayMs, fromPx: pending.prevWidth + 32, toPx: nextWidth })
     }
   }, [pending])
-
-  // Runs after the label's layout effects (children first), so a transition starting in this commit has
-  // already read the previous commit's width.
-  useLayoutEffect(() => {
-    committedWidthRef.current = titleRef.current?.clientWidth ?? 0
-  })
 
   useEffect(() => {
     if (!reveal) {

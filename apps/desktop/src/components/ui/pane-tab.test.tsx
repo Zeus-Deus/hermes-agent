@@ -342,13 +342,18 @@ class ControllableResizeObserver {
   static all: ControllableResizeObserver[] = []
 
   readonly targets: Element[] = []
+  private initial = false
 
   constructor(private readonly callback: ResizeObserverCallback) {
     ControllableResizeObserver.all.push(this)
   }
 
   observe(target: Element) {
+    if (this.targets.includes(target)) {
+      return
+    }
     this.targets.push(target)
+    this.initial = true
   }
 
   unobserve() {}
@@ -358,7 +363,15 @@ class ControllableResizeObserver {
   }
 
   fire() {
+    this.initial = false
     this.callback([], this as unknown as ResizeObserver)
+  }
+
+  // An unchanged box has no delivery unless it was newly observed.
+  deliverUnchangedBox() {
+    if (this.initial && this.targets.length) {
+      this.fire()
+    }
   }
 }
 
@@ -432,6 +445,69 @@ describe('clipped tab title fade marker', () => {
 
   const title = 'A stored session title the strip cannot fit'
 
+  it('only remeasures laid-out labels when the font finishes loading', async () => {
+    const doc = globalThis.document
+    const saved = Object.getOwnPropertyDescriptor(doc, 'fonts')
+    let finish!: () => void
+    const ready = new Promise<void>(resolve => {
+      finish = resolve
+    })
+    Object.defineProperty(doc, 'fonts', { configurable: true, value: { ready, status: 'loading' } })
+
+    try {
+      render(
+        strip(
+          <>
+            <PaneTabLabel>Visible</PaneTabLabel>
+            <PaneTabLabel>Offscreen</PaneTabLabel>
+          </>
+        )
+      )
+      const visible = screen.getByText('Visible')
+      const skipped = screen.getByText('Offscreen')
+      const readWidth = vi.fn(() => 420)
+      Object.defineProperty(skipped, 'scrollWidth', { configurable: true, get: readWidth })
+      setBox(visible, 110, 120)
+      act(() => resizeObserving(visible).fire())
+      setBox(visible, 140, 120)
+      await act(async () => {
+        finish()
+        await ready
+      })
+
+      expect(visible.getAttribute('data-truncated')).toBe('true')
+      expect(readWidth).not.toHaveBeenCalled()
+      act(() => resizeObserving(skipped).fire())
+      expect(skipped.getAttribute('data-truncated')).toBe('true')
+    } finally {
+      if (saved) {
+        Object.defineProperty(doc, 'fonts', saved)
+      } else {
+        Reflect.deleteProperty(doc, 'fonts')
+      }
+    }
+  })
+
+  it('lets the initial resize delivery measure a new tab strip instead of forcing layout during the switch', () => {
+    const readWidth = vi.fn(() => 580)
+    render(
+      <PaneTabStrip
+        listRef={node => {
+          if (node) {
+            Object.defineProperty(node, 'scrollWidth', { configurable: true, get: readWidth })
+            Object.defineProperty(node, 'clientWidth', { configurable: true, value: 300 })
+          }
+        }}
+      >
+        <PaneTab role="tab">Chat</PaneTab>
+      </PaneTabStrip>
+    )
+    const strip = screen.getByRole('tablist')
+    expect(readWidth).not.toHaveBeenCalled()
+    act(() => resizeObserving(strip).fire())
+    expect(strip.getAttribute('data-overflow-right')).toBe('true')
+  })
+
   it('marks a clipped title so the strip can fade its trailing edge', () => {
     render(strip(<PaneTabLabel>{title}</PaneTabLabel>))
 
@@ -473,10 +549,37 @@ describe('clipped tab title fade marker', () => {
     // The heavier active weight widens the text without moving the box, so no resize fires.
     expect(observer).toBeTruthy()
 
-    setBox(label, 420, 120)
+    setBox(label, 110, 120)
+    const resize = resizeObserving(label)
+    act(() => resize.fire())
+    const readWidth = vi.fn(() => 420)
+    Object.defineProperty(label, 'scrollWidth', { configurable: true, get: readWidth })
     act(() => observer!.fire())
 
+    expect(readWidth).not.toHaveBeenCalled()
+    act(() => resize.deliverUnchangedBox())
     expect(label.getAttribute('data-truncated')).toBe('true')
+  })
+
+  it('updates overflow after a tab rename without forcing a layout in the mutation callback', () => {
+    render(strip(<PaneTabLabel>Short</PaneTabLabel>))
+    const list = screen.getByRole('tablist')
+    const resize = resizeObserving(list)
+    const mutation = ControllableMutationObserver.all.find(observer => observer.targets.includes(list))!
+    setBox(list, 280, 300)
+    act(() => resize.fire())
+    const readWidth = vi.fn(() => 580)
+    Object.defineProperty(list, 'scrollWidth', { configurable: true, get: readWidth })
+
+    act(() => {
+      mutation.fire()
+      mutation.fire()
+    })
+
+    expect(readWidth).not.toHaveBeenCalled()
+    act(() => resize.deliverUnchangedBox())
+    expect(readWidth).toHaveBeenCalledTimes(1)
+    expect(list.getAttribute('data-overflow-right')).toBe('true')
   })
 
   it('rebinds when OverflowTip swaps the label node in (empty → titled)', () => {

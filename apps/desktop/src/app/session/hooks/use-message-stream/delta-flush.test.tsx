@@ -11,6 +11,7 @@ import {
   recoverInFlightTurnJournal,
   resetInFlightTurnJournalStateForTests
 } from '@/lib/inflight-turn-journal'
+import { $sessionStates } from '@/store/session-states'
 
 import { useSessionStateCache } from '../use-session-state-cache'
 
@@ -203,6 +204,44 @@ describe('useMessageStream composed with the real useSessionStateCache', () => {
     resetInFlightTurnJournalStateForTests()
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it('publishes parallel replies in one snapshot per flush, without losing any session’s tail', async () => {
+    vi.mocked(performance.now).mockReturnValue(0)
+    render(<ComposedHarness />)
+    const ids = [SID, 'second', 'third']
+    act(() => {
+      for (const id of ids) {
+        cache!.updateSessionState(id, state => ({ ...state, busy: true }))
+      }
+    })
+
+    const snapshots: string[][] = []
+    const stop = $sessionStates.listen(states => {
+      snapshots.push(
+        ids.map(id => {
+          const part = states[id]?.messages.at(-1)?.parts.at(-1)
+
+          return part?.type === 'text' ? part.text : ''
+        })
+      )
+    })
+
+    try {
+      act(() => {
+        for (const id of ids) {
+          appendAssistantDelta!(id, id)
+          appendAssistantDelta!(id, '!')
+        }
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(40)
+      })
+      expect(snapshots).toEqual([ids.map(id => `${id}!`)])
+      expect(cachedText()).toBe(`${SID}!`)
+    } finally {
+      stop()
+    }
   })
 
   it('measures the frame cost through the real view-sync rAF and adapts the next gap', async () => {

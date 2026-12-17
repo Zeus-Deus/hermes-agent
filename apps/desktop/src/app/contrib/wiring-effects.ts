@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef } from 'react'
+import { useEffect, useEffectEvent, useRef } from 'react'
 import type { NavigateFunction } from 'react-router'
 
 import { syncBrowserNewChatUrl } from '@/lib/browser-session-url'
@@ -69,17 +69,27 @@ export function useFreshSessionRequest(startFreshSessionDraft: FreshSessionStart
   const freshSessionRequest = useStore($freshSessionRequest)
   const lastFreshRef = useRef(freshSessionRequest)
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
-  useEffect(() => {
-    if (freshSessionRequest !== lastFreshRef.current) {
-      lastFreshRef.current = freshSessionRequest
-      startFreshSessionDraft({ ...$freshSessionRequestOptions.get(), preserveProfileSwitch: true })
+  // The SDK also moves the hash in this event. Clear the old selection with
+  // it, or the route handler can reset the draft a second time on commit.
+  const startRequest = useEffectEvent((request: number) => {
+    if (request <= lastFreshRef.current || request !== $freshSessionRequest.get()) {
+      return
     }
+
+    lastFreshRef.current = request
+    startFreshSessionDraft({ ...$freshSessionRequestOptions.get(), preserveProfileSwitch: true })
+  })
+  useEffect(() => $freshSessionRequest.listen(request => startRequest(request)), [])
+
+  useEffect(() => {
+    // Cover a request between render and subscription. A synchronous reset
+    // still isn't an acknowledgement until the controller commits.
+    startRequest(freshSessionRequest)
 
     // Whoever asked for this draft (host.newChat) can now show what follows
     // it without the reset's notice sweep taking it away.
     markFreshSessionServed(freshSessionRequest)
-  }, [freshSessionRequest, startFreshSessionDraft])
+  }, [freshSessionRequest])
 }
 
 export function useBrowserDraftUrlSync(

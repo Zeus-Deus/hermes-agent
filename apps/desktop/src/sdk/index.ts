@@ -87,6 +87,7 @@ import {
   setSessionOwnerHint
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
+import type { SessionOwnerRoute } from '@/store/session-request-router'
 import {
   $focusedRuntimeId,
   $focusedSessionState,
@@ -252,6 +253,34 @@ export interface PluginOpenSessionOptions {
    *  itself because only this SDK layer sees $resumeExhaustedSessionId. */
   retryHydrationTimeoutOnce?: boolean
   tabTitle?: string
+}
+
+/** Only a main-route change by this open can start resume in the click.
+ * A tile focus, a reselect or an in-place refresh doesn't change the hash. */
+function sessionNavigation(options: PluginOpenSessionOptions) {
+  let moved = false
+  const navigate = (to: string, opts?: { replace?: boolean }) => {
+    const target = to.startsWith('#') ? to : `#${to}`
+    const previous = window.location.hash
+
+    if (opts?.replace) {
+      window.location.replace(target)
+    } else {
+      window.location.hash = target
+    }
+
+    moved = previous !== window.location.hash
+  }
+
+  const resume = (id: string, owner?: SessionOwnerRoute) => {
+    if (moved && owner && options.workspaceMode !== 'bots' && (options.intent ?? 'in-place') === 'in-place') {
+      requestSessionResume(id, owner, { navigation: true })
+    } else {
+      requestSessionResume(id, owner)
+    }
+  }
+
+  return { navigate, resume }
 }
 
 export interface PluginNewChatOptions {
@@ -934,16 +963,7 @@ export const host = {
       // again inside the same wake — that is the Retry surface's job.
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-          const navigate = (to: string, opts?: { replace?: boolean }) => {
-            const target = to.startsWith('#') ? to : `#${to}`
-
-            if (opts?.replace) {
-              window.location.replace(target)
-            } else {
-              window.location.hash = target
-            }
-          }
-
+          const { navigate, resume } = sessionNavigation(options)
           const intent = options.intent ?? 'in-place'
 
           // Background refresh (refreshInPlace): this wake was triggered by
@@ -1025,7 +1045,7 @@ export const host = {
                 requestSessionResume(storedSessionId, ownerRoute || undefined)
               }
             } else {
-              requestSessionResume(storedSessionId, ownerRoute || undefined)
+              resume(storedSessionId, ownerRoute ?? undefined)
             }
           }
 

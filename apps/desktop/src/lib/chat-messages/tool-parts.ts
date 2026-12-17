@@ -1,4 +1,5 @@
 import type { ToolLabel } from '@hermes/shared'
+import { replaceEqualDeep } from '@tanstack/react-query'
 
 import { TOOL_LABELS_ARG } from '@/lib/connector-tools'
 import { firstStringField, normalize } from '@/lib/text'
@@ -304,11 +305,14 @@ function toolArgs(payload: GatewayEventPayload | undefined, prevArgs?: unknown):
 
   return {
     ...prev,
+    // A snapshot can reorder or merge tasks. It supplies missing display
+    // data, not a replacement for the arguments saved with this call. The
+    // resulting list is available separately in toolResultMetadata.
+    ...carryTodos(payload, prevArgs),
     ...eventArgs,
     ...(payload?.context ? { context: payload.context } : {}),
     ...(payload?.preview ? { preview: payload.preview } : {}),
-    ...labelArgs(payload?.labels),
-    ...carryTodos(payload, prevArgs)
+    ...labelArgs(payload?.labels)
   }
 }
 
@@ -504,7 +508,9 @@ export function toolCallOwnerMessageId(
   return null
 }
 
-const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+// Live todo normalization reorders fields inside each item. Object key order
+// is not evidence of a different call; array order and changed values are.
+const sameJson = (left: unknown, right: unknown) => replaceEqualDeep(left, right) === left
 
 // Keys `toolArgs` folds into a row's args from the event itself, not the call:
 // `todos` is the snapshot a todo tool's completion carries beside its args.
@@ -512,7 +518,11 @@ const EVENT_ARG_KEYS = new Set(['context', 'preview', 'todos', TOOL_LABELS_ARG])
 
 /** True when an event carries exactly the arguments the row was called with. */
 function sameCallArgs(partArgs: unknown, payload: GatewayEventPayload | undefined): boolean {
-  const args = liveToolArgs(payload)
+  return matchesCallArguments(partArgs, liveToolArgs(payload))
+}
+
+/** A live part also carries display fields that aren't in the original call. */
+export function matchesCallArguments(partArgs: unknown, args: Record<string, unknown>): boolean {
   const argKeys = Object.keys(args)
   const stored = parseMaybeJsonObject(partArgs)
   const storedKeys = Object.keys(stored).filter(key => Object.hasOwn(args, key) || !EVENT_ARG_KEYS.has(key))

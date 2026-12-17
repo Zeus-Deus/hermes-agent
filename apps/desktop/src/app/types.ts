@@ -5,12 +5,6 @@ import type { Tiered } from '@/store/interface-mode'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 import type { SessionMessage, UsageStats } from '@/types/hermes'
 
-export interface ContextSuggestion {
-  text: string
-  display: string
-  meta?: string
-}
-
 export interface ImageAttachResponse {
   attached?: boolean
   path?: string

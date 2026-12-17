@@ -125,20 +125,23 @@ interface ComposerStatusStackProps {
  * every session-scoped status — subagents, background tasks, queue — grouped by
  * type and separated by light dividers. Collapses to nothing when empty.
  */
-export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStatusStackProps) {
+export function ComposerStatusStack({ onSubmit, queue, sessionId: runtimeId }: ComposerStatusStackProps) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const location = useLocation()
   const view = useSessionView()
   const storedSessionId = useStore(view.$storedId)
-  const statusTarget = durableStatusTarget(view.kind, location.pathname, storedSessionId, sessionId)
+  const statusTarget = durableStatusTarget(view.kind, location.pathname, storedSessionId, runtimeId)
   const durableId = statusTarget.durableId
   const interfaceMode = useStore($interfaceMode)
   const shown = useMemo(() => shownInMode(interfaceMode), [interfaceMode])
   // Subscribe to THIS session's slice only; both maps churn on other
   // sessions' activity, and the durable stored-id projection covers the
   // rebind gap where the route names a chat whose runtime is not bound yet.
-  const { actionSessionId, items, seededSubagents } = useDurableStatusItems(sessionId, statusTarget)
+  // The route can already be B while the runtime still belongs to A. Use
+  // the same ownership gate for the entire tray (including previews, past
+  // tasks and control RPCs), not just its background and subagent rows.
+  const { actionSessionId: sessionId, items, seededSubagents } = useDurableStatusItems(runtimeId, statusTarget)
   const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map => (durableId ? map[durableId] : undefined))
   const retainedTodos = useSessionSlice($retainedTodosBySession, sessionId)
   const busy = useStore(view.$busy)
@@ -172,7 +175,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const groupShown = useMemo(() => (type: StatusGroup['type']) => shown(GROUP_TIER[type]), [shown])
 
   const tasks = useSimpleTasks({
-    actionSessionId,
+    actionSessionId: sessionId,
     allGroups,
     durableId,
     groupShown,
@@ -210,8 +213,8 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   // dead `localhost:5174` chips stick around. On-disk file previews are kept.
   const visiblePreviews = previews.filter(item => hasRunningBackground || !isLocalhostPreview(item.target))
 
-  const onDismissStatus = actionSessionId ? (id: string) => dismissBackgroundProcess(actionSessionId, id) : undefined
-  const onStopStatus = actionSessionId ? (id: string) => void stopBackgroundProcess(actionSessionId, id) : undefined
+  const onDismissStatus = sessionId ? (id: string) => dismissBackgroundProcess(sessionId, id) : undefined
+  const onStopStatus = sessionId ? (id: string) => void stopBackgroundProcess(sessionId, id) : undefined
 
   const openAgents = () => navigate(AGENTS_ROUTE)
 
@@ -274,7 +277,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
           <SeededSubagentSection
             defaultCollapsed={!tasks.expanded}
             durableId={durableId}
-            runtimeBelongsToRoute={Boolean(actionSessionId)}
+            runtimeBelongsToRoute={Boolean(sessionId)}
             seeded={seededSubagents}
             sessionId={sessionId}
             summary={subagentSummary}
@@ -304,7 +307,7 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
         >
           {group.items.map(item => (
             <StatusItemRow
-              interactive={Boolean(actionSessionId)}
+              interactive={Boolean(sessionId)}
               item={item}
               key={item.id}
               onDismiss={onDismissStatus}

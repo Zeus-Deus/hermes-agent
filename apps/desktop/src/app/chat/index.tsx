@@ -2,7 +2,17 @@ import { type AppendMessage, AssistantRuntimeProvider, type ThreadMessage } from
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 import type * as React from 'react'
-import { memo, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  Suspense,
+  useCallback,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
 import { useLocation } from 'react-router'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -31,7 +41,6 @@ import { $activeGatewayProfile, $gatewaySwapTarget, $hydrationSyncProfile } from
 import { $profileSwitchFailure } from '@/store/profile-switch-state'
 import {
   $connection,
-  $contextSuggestions,
   $freshDraftKey,
   $freshDraftReady,
   $gatewayState,
@@ -142,6 +151,10 @@ interface ChatRuntimeBoundaryProps {
 
 const NO_MESSAGES: ChatMessage[] = []
 
+function chatThreadKey(storedId: string | null, runtimeId: string | null, fallback = 'new') {
+  return storedId || runtimeId || fallback
+}
+
 /**
  * The view's $messages, live only while this surface is the VISIBLE tab.
  *
@@ -150,18 +163,29 @@ const NO_MESSAGES: ChatMessage[] = []
  * delta flush (~30×/s) — five busy tabs quintuple the per-token render cost
  * and the app crawls. Hidden tabs freeze their transcript instead (status
  * dots stay live through the separate status atoms) and catch up in one
- * commit on reveal — the subscribe fires immediately with the current value.
+ * commit on reveal, before any passive subscription effect can run.
  */
-function useMessagesWhileVisible($messages: ReadableAtom<ChatMessage[]>, enabled = true): ChatMessage[] {
-  const visible = usePaneVisible()
-  const [messages, setMessages] = useState(() => $messages.get())
+function useMessagesWhileVisible(
+  $messages: ReadableAtom<ChatMessage[]>,
+  owner: string,
+  enabled: boolean
+): ChatMessage[] {
+  const live = usePaneVisible() && enabled
+  const frozen = useRef<{ owner: string; messages: ChatMessage[] } | null>(null)
+  const subscribe = useCallback((notify: () => void) => (live ? $messages.listen(notify) : () => {}), [$messages, live])
+  const messages = useSyncExternalStore(subscribe, () => {
+    if (live || !frozen.current) {
+      return $messages.get()
+    }
 
-  // nanostores types the listener value ReadonlyIfObject; the store publishes
-  // a fresh array per flush, so the cast is safe and avoids a per-token clone.
-  useEffect(
-    () => (visible && enabled ? $messages.subscribe(value => setMessages(value as ChatMessage[])) : undefined),
-    [$messages, visible, enabled]
-  )
+    // The primary route may move while a page covers it. Never re-tag the
+    // previous chat's frozen rows as belonging to the new destination.
+    return frozen.current.owner === owner ? frozen.current.messages : NO_MESSAGES
+  })
+
+  useLayoutEffect(() => {
+    frozen.current = { owner, messages }
+  }, [messages, owner])
 
   return messages
 }
@@ -252,7 +276,8 @@ export function ChatRuntimeBoundary({
 
   // History is a static display page. The live store continues streaming but
   // no delta subscribes/reconverts this historical runtime until return.
-  const storeMessages = useMessagesWhileVisible(view.$messages, !history.page)
+  const transcriptKey = chatThreadKey(storedId, runtimeId)
+  const storeMessages = useMessagesWhileVisible(view.$messages, transcriptKey, !history.page)
   const messages = suppressMessages ? NO_MESSAGES : storeMessages
   // The live tail's newest stored row names the chat's current segment; a history page never does.
   const branchTip = useMemo(() => transcriptTipSession(messages), [messages])
@@ -418,6 +443,9 @@ export function ChatRuntimeBoundary({
   )
 
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
+    // This key travels with the repository, not ahead of it with the route.
+    // ThreadMessageList uses it to reject rows still owned by the last chat.
+    extras: transcriptKey,
     messageRepository: runtimeMessageRepository,
     isRunning: !isHistorical && busy,
     isDisabled: isHistorical,
@@ -470,6 +498,16 @@ export const ChatView = memo(function ChatView(props: ChatViewProps) {
     </ComposerSurfaceProvider>
   )
 })
+
+// Profile picks re-home the primary workspace. Other panes have their own
+// send targets and must not subscribe to a switch indicator they never show.
+function PrimarySwitchIndicator() {
+  const syncing = useStore($hydrationSyncProfile)
+  const failure = useStore($profileSwitchFailure)
+  const target = useSwitchSendTarget()
+
+  return <ChatSwitchIndicator failure={failure} syncing={syncing} target={target} />
+}
 
 const ChatViewContent = memo(function ChatViewContent({
   className,
@@ -532,19 +570,18 @@ const ChatViewContent = memo(function ChatViewContent({
   const awaitingResponse = useStore(view.$awaitingResponse)
   const busy = useStore(view.$busy)
   const activeGatewayProfile = useStore($activeGatewayProfile)
-  const contextSuggestions = useStore($contextSuggestions)
+
   // Per-session (SessionView) reads — a tile IS its session, so these come
   // from the view slice, not the global atoms (which track the primary only).
   const currentCwd = useStore(view.$cwd)
   const currentModel = useStore(view.$model)
   const currentProvider = useStore(view.$provider)
   const freshDraftReady = useStore($freshDraftReady)
-  const freshDraftKey = useStore($freshDraftKey)
+  // A tile has its own durable draft key, even before its first send. Rotating
+  // the primary draft must not repaint the composers in every kept tab.
+  const freshDraftKey = useStoreSelector($freshDraftKey, key => (isPrimary || !selectedSessionId ? key : undefined))
   const gatewayState = useStore($gatewayState)
-  const gatewaySwapTarget = useStore($gatewaySwapTarget)
-  const hydrationSyncProfile = useStore($hydrationSyncProfile)
-  const profileSwitchFailure = useStore($profileSwitchFailure)
-  const switchTarget = useSwitchSendTarget()
+  const contextSwitching = useStoreSelector($gatewaySwapTarget, target => isPrimary && Boolean(target))
   const gatewayOpen = gatewayState === 'open'
   const introPersonality = useStore($introPersonality)
   const introSeed = useStore($introSeed)
@@ -600,7 +637,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const routeSessionMismatch = isPrimary
     ? isRouteSessionMismatch(routedSessionId, selectedSessionId, sessions, {
         activeRuntimeId: activeSessionId,
-        contextSwitching: Boolean(gatewaySwapTarget),
+        contextSwitching,
         messagesEmpty,
         transcriptStoredSessionId
       })
@@ -657,12 +694,12 @@ const ChatViewContent = memo(function ChatViewContent({
 
   const showChatBar = useShowChatBar({ resumeExhausted })
 
-  const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
+  const pendingRoute = isRoutedSessionView ? location.pathname : undefined
+  const threadKey = chatThreadKey(selectedSessionId, activeSessionId, pendingRoute)
 
   const chatBarState = useChatBarState({
     activeGatewayProfile,
     activeSessionId,
-    contextSuggestions,
     currentModel,
     currentProvider,
     gateway,
@@ -717,12 +754,8 @@ const ChatViewContent = memo(function ChatViewContent({
         />
       )}
 
-      {/* Profile switch status (rail picks, bot wakes, paint-first sync). In
-          flow above the thread — never over it — and primary-only: a switch
-          re-homes the primary surface; a tile keeps showing its own session. */}
-      {isPrimary && (
-        <ChatSwitchIndicator failure={profileSwitchFailure} syncing={hydrationSyncProfile} target={switchTarget} />
-      )}
+      {/* Keep switch status in flow above the thread, never over it. */}
+      {isPrimary && <PrimarySwitchIndicator />}
 
       {/* Mounted for the primary AND every tile, each scoped to its own session
           so a tiled/background session's blocking prompt surfaces instead of

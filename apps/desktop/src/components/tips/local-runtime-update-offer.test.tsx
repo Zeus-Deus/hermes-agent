@@ -26,7 +26,12 @@ function Harness() {
   const tip = useStore($activeTip)
   const navigate = useNavigate()
   const location = useLocation()
-  offer = () => offerLocalRuntimeUpdateTip(en.tips, () => navigate(`${SETTINGS_ROUTE}?tab=providers&pview=local`))
+  offer = () =>
+    offerLocalRuntimeUpdateTip(
+      en.tips,
+      () => navigate(`${SETTINGS_ROUTE}?tab=providers&pview=local`),
+      () => true
+    )
 
   return (
     <>

@@ -216,6 +216,7 @@ function DialogContent({
             // it here so the banner can tuck under the body's rounded bottom edge.
             'gap-0'
           )}
+          data-dialog-shell=""
           data-slot="dialog-content"
           onCloseAutoFocus={handleCloseAutoFocus}
           onFocusCapture={handleFocusCapture}
@@ -272,6 +273,7 @@ function DialogContent({
           layerClass,
           className
         )}
+        data-dialog-shell=""
         data-slot="dialog-content"
         onCloseAutoFocus={handleCloseAutoFocus}
         onFocusCapture={handleFocusCapture}

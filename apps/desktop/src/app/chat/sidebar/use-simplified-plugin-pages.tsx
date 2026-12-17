@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useMemo } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -12,20 +13,24 @@ export function useSimplifiedPluginPages() {
   const contributions = useContributions(SIDEBAR_NAV_AREA)
   const mode = useStore($interfaceMode)
 
-  return contributions.flatMap(contribution => {
-    const data = contribution.data as Partial<SidebarNavContribution> | undefined
+  return useMemo(
+    () =>
+      contributions.flatMap(contribution => {
+        const data = contribution.data as Partial<SidebarNavContribution> | undefined
 
-    if (!data?.path?.startsWith('/') || !data.label || !shownInMode(mode)(data)) {
-      return []
-    }
+        if (!data?.path?.startsWith('/') || !data.label || !shownInMode(mode)(data)) {
+          return []
+        }
 
-    return [
-      {
-        id: contribution.id,
-        label: data.label,
-        route: data.path,
-        icon: (props: { className?: string }) => <Codicon name={data.codicon || 'plug'} {...props} />
-      }
-    ]
-  })
+        return [
+          {
+            id: contribution.id,
+            label: data.label,
+            route: data.path,
+            icon: (props: { className?: string }) => <Codicon name={data.codicon || 'plug'} {...props} />
+          }
+        ]
+      }),
+    [contributions, mode]
+  )
 }

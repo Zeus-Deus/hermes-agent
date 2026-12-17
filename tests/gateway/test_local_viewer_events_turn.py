@@ -203,6 +203,43 @@ def test_a_local_write_ships_its_inline_diff_snapshotted_before_the_tool_ran(tmp
     EVENTS['tool.complete'].payload.model_validate({k: complete[k] for k in ('tool_id', 'name', 'duration_s', 'inline_diff')})
 
 
+def test_local_edit_history_and_completion_share_one_preview_even_when_call_ids_repeat(tmp_path):
+    from gateway import local_viewer_events
+
+    published = []
+    turn = _turn(Platform.LOCAL, published)
+    prior = object()
+    agent = SimpleNamespace(tool_result_metadata_callback=prior)
+    previous = local_viewer_events.wire(turn, agent)
+    target = tmp_path / 'draft.txt'
+    args = {'path': str(target), 'content': 'field notes\n'}
+    result = '{"bytes_written": 12}'
+    try:
+        turn.combined_tool_start_callback('w', 'write_file', args)
+        target.write_text(args['content'])
+        metadata = agent.tool_result_metadata_callback('w', 'write_file', args, result)
+        preview = metadata['tool_result_metadata']['inline_diff']
+        assert '+field notes' in preview
+        assert not any(kind == 'tool.complete' for kind, _ in published)
+
+        # Completion is after the append. A later write must not change its preview.
+        target.write_text('different edit\n')
+        turn.combined_tool_complete_callback('w', 'write_file', args, result)
+        assert published[-1][1]['inline_diff'] == preview
+
+        # A failed append can drop completion altogether. A native call reusing
+        # the same id does not necessarily prepare a history row of its own.
+        turn.combined_tool_start_callback('w', 'write_file', args)
+        target.write_text(args['content'])
+        assert agent.tool_result_metadata_callback('w', 'write_file', args, result)
+        turn.combined_tool_start_callback('w', 'write_file', args)
+        turn.combined_tool_complete_callback('w', 'write_file', args, result)
+        assert published[-1][1]['inline_diff'] is None
+    finally:
+        local_viewer_events.restore(agent, previous)
+    assert agent.tool_result_metadata_callback is prior
+
+
 def test_the_todo_tool_publishes_the_full_snapshot():
     import json
     published = []

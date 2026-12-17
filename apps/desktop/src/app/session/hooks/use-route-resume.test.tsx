@@ -5,7 +5,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ResumeExhaustedOverlay } from '@/app/chat/resume-exhausted-overlay'
 import {
   $resumeExhaustedSessionId,
+  $sessionResumeRequest,
   _resetSessionOwnerHintsForTests,
+  requestSessionResume,
   setResumeExhaustedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
@@ -63,6 +65,72 @@ describe('useRouteResume', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+  })
+
+  it('starts a warm explicit open with navigation and does not resume again on either route commit', () => {
+    const activeSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const selectedStoredSessionIdRef: MutableRefObject<null | string> = { current: null }
+    const owner = { connectionId: 'local', profile: 'worker' }
+    const resumeSession = vi.fn(async (id: string) => {
+      selectedStoredSessionIdRef.current = id
+      // The switch detaches the old runtime before the new gateway answers.
+      activeSessionIdRef.current = id === 'source' ? 'runtime-a' : null
+    })
+    const props = {
+      activeSessionId: null,
+      activeSessionIdRef,
+      creatingSessionRef: { current: false },
+      currentView: 'chat',
+      freshDraftReady: false,
+      gatewayState: 'open',
+      locationPathname: '/source',
+      resumeSession,
+      routedSessionId: 'source',
+      runtimeIdByStoredSessionIdRef: { current: new Map([['destination', 'runtime-b']]) },
+      selectedStoredSessionId: null,
+      selectedStoredSessionIdRef,
+      startFreshSessionDraft: vi.fn()
+    }
+    const before = window.location.href
+    const { rerender } = render(<RouteResumeHarness {...props} />)
+
+    try {
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      resumeSession.mockClear()
+      window.history.replaceState(null, '', '#/destination')
+      // A late background recovery is not a click, even when the hash happens to match.
+      requestSessionResume('destination', owner)
+      requestSessionResume('elsewhere', owner, { navigation: true })
+      expect(resumeSession).not.toHaveBeenCalled()
+      requestSessionResume('destination', owner, { navigation: true })
+      expect(resumeSession).toHaveBeenCalledWith('destination', true, owner)
+
+      const current = {
+        ...props,
+        selectedStoredSessionId: 'destination',
+        sessionResumeRequest: $sessionResumeRequest.get()
+      }
+      rerender(<RouteResumeHarness {...current} />)
+      rerender(<RouteResumeHarness {...current} locationPathname="/destination" routedSessionId="destination" />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+
+      // The click consumes just its own sequence. A later explicit recovery still runs.
+      requestSessionResume('destination', owner, { authoritativeSnapshot: true })
+      rerender(
+        <RouteResumeHarness
+          {...current}
+          locationPathname="/destination"
+          routedSessionId="destination"
+          sessionResumeRequest={$sessionResumeRequest.get()}
+        />
+      )
+      expect(resumeSession).toHaveBeenCalledTimes(2)
+      expect(resumeSession).toHaveBeenLastCalledWith('destination', true, owner, { authoritativeSnapshot: true })
+    } finally {
+      window.history.replaceState(null, '', before)
+      $sessionResumeRequest.set(null)
+      _resetSessionOwnerHintsForTests()
+    }
   })
 
   it('does not resume stale routed session A while the create guard holds selection on B (#66057)', () => {

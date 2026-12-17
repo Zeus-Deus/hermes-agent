@@ -14,9 +14,9 @@ import {
 import type { ReaderHold } from './use-reader-hold'
 
 interface ResizePinContext {
+  followViewport: boolean
   isSelecting: (el: HTMLElement) => boolean
   running: boolean
-  settledLive: boolean
 }
 
 /**
@@ -28,8 +28,8 @@ interface ResizePinContext {
  *   idle. Portal ends the scroller against the measured dock, so a status row
  *   appearing or expanding takes height from the viewport without touching
  *   scrollHeight; the browser keeps scrollTop and the last turn ends up under
- *   the new row. A hidden pane (0px) is not a shrink, and an unsettled restore
- *   or a historical window (`settledLive` false) owns its own position.
+ *   the new row. A hidden pane (0px) is not a shrink. An offset restore or
+ *   historical window owns its own position.
  * The pre-resize metrics hold the reader's position, so a reader who scrolled
  * up is never yanked back (#108941). An open inline edit holds the viewport
  * (beginEditHold), and a live text selection is never scrolled out from under.
@@ -38,12 +38,12 @@ export function resizeShouldPinBottom(
   el: HTMLElement,
   previous: ThreadScrollRestoreResizeMetrics,
   next: ThreadScrollRestoreResizeMetrics,
-  { isSelecting, running, settledLive }: ResizePinContext
+  { followViewport, isSelecting, running }: ResizePinContext
 ): boolean {
   const grew = running && shouldReapplyFrozenThreadScrollOffset(THREAD_SCROLL_BOTTOM, true, previous, next)
 
   const shrank =
-    settledLive && previous.clientHeight > 0 && next.clientHeight > 0 && next.clientHeight < previous.clientHeight
+    followViewport && previous.clientHeight > 0 && next.clientHeight > 0 && next.clientHeight < previous.clientHeight
 
   return (
     (grew || shrank) &&
@@ -109,6 +109,7 @@ export interface UseThreadResizePinOptions {
   liveScrollStateRef: RefObject<ThreadScrollState>
   loadSettledRef: RefObject<boolean>
   paneVisible: boolean
+  settleActiveRef: RefObject<boolean>
   stick: Pick<StickToBottomInstance, 'contentRef' | 'scrollRef' | 'scrollToBottom' | 'state'>
 }
 
@@ -133,6 +134,7 @@ export function useThreadResizePin({
   liveScrollStateRef,
   loadSettledRef,
   paneVisible,
+  settleActiveRef,
   stick
 }: UseThreadResizePinOptions): void {
   const { contentRef, scrollRef, scrollToBottom, state: stickState } = stick
@@ -152,9 +154,6 @@ export function useThreadResizePin({
     // can't leave a stale gap that makes a mid-stream resize look like growth.
     let previousResizeMetrics = resizeMetrics()
 
-    // Exact scrollTop written by `onResize` below, awaiting its queued browser
-    // `scroll` event.
-    let ownPinnedScrollTop: number | null = null
     let pendingGrowDelta: number | null = null
     let pendingGrowTimer: number | null = null
 
@@ -198,6 +197,26 @@ export function useThreadResizePin({
       const nextResizeMetrics = resizeMetrics()
 
       const top = el.scrollTop
+      // The bottom can move again before Chrome delivers our queued pin:
+      // a token wraps, a prepend lands, or the Tasks tray takes viewport
+      // height. Keep the old metrics for ResizeObserver in all three cases.
+      // An upward gesture breaks the lock synchronously; allow 1px rounding.
+      const previousBottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, previousResizeMetrics)
+      if (
+        !hold.active &&
+        stickState.isAtBottom &&
+        liveScrollStateRef.current.kind === 'bottom' &&
+        nextResizeMetrics.clientHeight > 0 &&
+        nextResizeMetrics.clientHeight <= previousResizeMetrics.clientHeight &&
+        nextResizeMetrics.clearanceHeight === previousResizeMetrics.clearanceHeight &&
+        top >= previousBottom - 1 &&
+        threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics) > previousBottom
+      ) {
+        lastTop = top
+
+        return
+      }
+
       const atEnd = nextResizeMetrics.scrollHeight - nextResizeMetrics.clientHeight - top <= 1
       if (loadSettledRef.current && !isHistorical && !el.hasAttribute('data-editing')) {
         if (top < lastTop && !atEnd) {
@@ -208,19 +227,6 @@ export function useThreadResizePin({
         }
       }
       lastTop = top
-
-      const isStaleOwnPin =
-        ownPinnedScrollTop !== null &&
-        nextResizeMetrics.clientHeight === previousResizeMetrics.clientHeight &&
-        (el.scrollTop === ownPinnedScrollTop ||
-          (nextResizeMetrics.scrollHeight > previousResizeMetrics.scrollHeight &&
-            el.scrollTop === ownPinnedScrollTop - 1))
-
-      ownPinnedScrollTop = null
-
-      if (isStaleOwnPin) {
-        return
-      }
 
       // Order B: browser fired the clamped `scroll` event BEFORE ResizeObserver
       // when the viewport grew back (e.g. a Portal status row disappeared).
@@ -258,7 +264,6 @@ export function useThreadResizePin({
       ) {
         stickState.ignoreScrollToTop = el.scrollTop
         stickState.lastScrollTop = el.scrollTop
-        ownPinnedScrollTop = null
       }
 
       // Extra space under the last row belongs to the draft, not the
@@ -283,17 +288,14 @@ export function useThreadResizePin({
         !hold.active &&
         liveScrollStateRef.current.kind === 'bottom' &&
         resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
+          // A warm run's tray can resize just the viewport between restore
+          // frames. Don't let backfill inherit that gap as a reading offset.
+          followViewport: !isHistorical && (loadSettledRef.current || settleActiveRef.current),
           isSelecting,
-          running: isRunningRef.current,
-          settledLive
+          running: isRunningRef.current
         })
       ) {
-        const beforeWrite = el.scrollTop
         el.scrollTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
-
-        if (el.scrollTop !== beforeWrite) {
-          ownPinnedScrollTop = el.scrollTop
-        }
       }
 
       previousResizeMetrics = nextResizeMetrics
@@ -322,6 +324,7 @@ export function useThreadResizePin({
     paneVisible,
     scrollRef,
     scrollToBottom,
+    settleActiveRef,
     stickState
   ])
 }

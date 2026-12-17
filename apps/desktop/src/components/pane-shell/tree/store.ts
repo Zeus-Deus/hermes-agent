@@ -52,6 +52,7 @@ import {
   type TabStripMode
 } from './model'
 import { $panesWithCloser, paneCloser, paneOpener, registerPaneCloser, registerPaneOpener } from './pane-handlers'
+import { registeredPanes } from './pane-index'
 import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
@@ -540,15 +541,13 @@ export function trackActiveTreeGroup(): () => void {
 }
 
 const isUncloseablePane = (paneId: string): boolean =>
-  Boolean(
-    (registry.getArea('panes').find(c => c.id === paneId)?.data as { uncloseable?: boolean } | undefined)?.uncloseable
-  )
+  Boolean((registeredPanes().get(paneId)?.data as { uncloseable?: boolean } | undefined)?.uncloseable)
 
 /** Hide-only chrome tabs (sessions / Bots): excluded from every close verb —
  *  Close-others / Close-all sweeping the sessions strip must not take standing
  *  chrome with it. They hide through `setStripTabHidden` instead. */
 export const isHideOnlyPane = (paneId: string): boolean =>
-  Boolean((registry.getArea('panes').find(c => c.id === paneId)?.data as { hideOnly?: boolean } | undefined)?.hideOnly)
+  Boolean((registeredPanes().get(paneId)?.data as { hideOnly?: boolean } | undefined)?.hideOnly)
 
 /** A pane that belongs to a CHAT tab strip — the workspace or a session tile.
  *  Chat surfaces only: this gates where a session may DOCK (drops, ⌘T's "+"),
@@ -562,8 +561,7 @@ export const isSessionStripPane = (paneId: string): boolean =>
  *  over a Browser/page zone while ⌘1…⌘9 worked. Standing side chrome (files /
  *  sessions / terminal) isn't 'main', so those zones still fall through. */
 export const isMainStripPane = (paneId: string): boolean =>
-  (registry.getArea('panes').find(c => c.id === paneId)?.data as { placement?: string } | undefined)?.placement ===
-  'main'
+  (registeredPanes().get(paneId)?.data as { placement?: string } | undefined)?.placement === 'main'
 
 /** Whether a zone may receive a SESSION drop — an existing session dragged
  *  from the sidebar, or a brand-new one dropped from a create-drag ("New
@@ -736,11 +734,11 @@ export function hideOnlyZoneTabs(groupId: string): { hidden: boolean; id: string
     return []
   }
 
-  const panes = registry.getArea('panes')
+  const panes = registeredPanes()
   const hidden = $hiddenTreePanes.get()
 
   return group.panes.flatMap(id => {
-    const pane = panes.find(p => p.id === id)
+    const pane = panes.get(id)
     const chrome = pane?.data as { hideOnly?: boolean; tabTitleText?: () => string } | undefined
 
     if (!chrome?.hideOnly) {
@@ -789,13 +787,13 @@ export function displayedPaneInGroup(group: { active?: string; panes: readonly s
 
 // The store's inputs to the renderer's resolver; `memoryKey` adds the workspace's remembered tab.
 function resolveGroupNow(group: { active?: string; panes: readonly string[] }, memoryKey?: string) {
-  const registered = registry.getArea('panes')
+  const registered = registeredPanes()
 
   return resolveDisplayedGroupPanes(group, {
     hiddenPanes: $hiddenTreePanes.get(),
     memoryKey,
     narrow: isNarrowViewport(),
-    paneFor: id => registered.find(c => c.id === id),
+    paneFor: id => registered.get(id),
     routeCollapsed: $routeCollapsedPanes.get()
   })
 }
@@ -805,14 +803,14 @@ function resolveGroupNow(group: { active?: string; panes: readonly string[] }, m
  *  inputs, so the toggle command and the strip on screen cannot disagree about
  *  which way "toggle" points. */
 export function tabStripVisibleForGroup(group: GroupNode): boolean {
-  const registered = registry.getArea('panes')
+  const registered = registeredPanes()
   const shown = shownPanesInGroup(group)
 
   return tabStripVisibleForZone({
     active: group.active,
     isCollapsePane,
     mode: group.tabStrip,
-    paneFor: (id: string) => registered.find(c => c.id === id),
+    paneFor: id => registered.get(id),
     shown
   })
 }
@@ -905,13 +903,9 @@ export function rootRow(): SplitNode | null {
 
   // Column root: find the row child that contains the main pane — that's the
   // row the side-collapse system operates on (sessions left, files right).
-  const panes = registry.getArea('panes')
-
   const hasMain = (node: LayoutNode): boolean => {
     if (node.type === 'group') {
-      return node.panes.some(
-        id => (panes.find(p => p.id === id)?.data as { placement?: string } | undefined)?.placement === 'main'
-      )
+      return node.panes.some(isMainStripPane)
     }
 
     return node.children.some(hasMain)
@@ -934,17 +928,10 @@ export function paneRootSide(paneId: string): null | TreeSide {
     return null
   }
 
-  const panes = registry.getArea('panes')
   const index = row.children.findIndex(c => allPaneIds(c).includes(paneId))
 
   const mainIndices = row.children.flatMap((child, i) =>
-    allPaneIds(child).some(
-      id =>
-        id === 'workspace' ||
-        (panes.find(p => p.id === id)?.data as { placement?: string } | undefined)?.placement === 'main'
-    )
-      ? [i]
-      : []
+    allPaneIds(child).some(id => id === 'workspace' || isMainStripPane(id)) ? [i] : []
   )
 
   if (index < 0 || mainIndices.length === 0) {
@@ -976,7 +963,7 @@ export function closeTreePane(paneId: string) {
   }
 
   const panes = registry.getArea('panes')
-  const source = panes.find(c => c.id === paneId)?.source
+  const source = registeredPanes(panes).get(paneId)?.source
 
   if (source?.startsWith('plugin:')) {
     // A plugin may own several independent panes. Closing one of them must not
@@ -1318,7 +1305,8 @@ function adoptMissingPanes(
   preserveSingleGroup = false
 ): LayoutNode {
   const panes = registry.getArea('panes')
-  const hintOf = (paneId: string) => panes.find(c => c.id === paneId)?.data as AdoptPaneHint | undefined
+  const index = registeredPanes(panes)
+  const hintOf = (paneId: string) => index.get(paneId)?.data as AdoptPaneHint | undefined
   const mainId = panes.find(c => hintOf(c.id)?.placement === 'main')?.id ?? 'workspace'
 
   return adoptMissingPanesFromSource(target, source, hintOf, skip, { mainPaneId: mainId, preserveSingleGroup })
@@ -1486,11 +1474,9 @@ export function adoptContributedPanes(): void {
   }
 
   const panes = registry.getArea('panes')
-
+  const index = registeredPanes(panes)
   const dataOf = (paneId: string) =>
-    panes.find(c => c.id === paneId)?.data as
-      | { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string }
-      | undefined
+    index.get(paneId)?.data as { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string } | undefined
 
   const placementOf = (paneId: string) => dataOf(paneId)?.placement
   const mainId = panes.find(c => placementOf(c.id) === 'main')?.id
@@ -2141,7 +2127,7 @@ export function toggleGroupTabStrip(
         active: opts.active ?? group.active,
         isCollapsePane,
         mode: group.tabStrip,
-        paneFor: opts.paneFor ?? (id => registry.getArea('panes').find(c => c.id === id)),
+        paneFor: opts.paneFor ?? (id => registeredPanes().get(id)),
         shown: opts.shown ?? shownPanesInGroup(group)
       })
     : tabStripVisibleForGroup(group)

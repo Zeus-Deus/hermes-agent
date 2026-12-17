@@ -1,5 +1,6 @@
 import type { PersistedTurn } from '@hermes/shared'
 import type { QueryClient } from '@tanstack/react-query'
+import { batch } from 'nanostores'
 import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
 
 import { translateNow } from '@/i18n'
@@ -444,7 +445,14 @@ export function useMessageStream({
       flushHandleRef.current = null
       const startedAt = performance.now()
       lastFlushAtRef.current = startedAt
-      flushQueuedDeltas()
+      // One stream tick should notify the sidebar and session selectors once,
+      // not once per running chat. Each transcript still updates and journals
+      // in order. Targeted turn-boundary flushes stay synchronous and separate.
+      if (queuedDeltasRef.current.size > 1) {
+        batch(flushQueuedDeltas)
+      } else {
+        flushQueuedDeltas()
+      }
       // The store write above is only the cheap half of a flush. While a
       // session streams, syncSessionStateToView defers the $messages publish
       // (and with it the React commit + Streamdown re-parse the floor is meant

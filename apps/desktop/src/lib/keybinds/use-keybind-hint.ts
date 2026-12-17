@@ -1,9 +1,8 @@
 import { useStore } from '@nanostores/react'
 
-import { $registryVersion } from '@/contrib/registry'
 import { $bindings, bindingsFor } from '@/store/keybinds'
 
-import { KEYBIND_READONLY } from './actions'
+import { $keybindContributions, KEYBIND_READONLY } from './actions'
 import { formatCombo } from './combo'
 
 // The formatted first combo for `actionId`, or null when unbound. Rebindable
@@ -16,11 +15,10 @@ export function useKeybindHint(actionId: string): string | null {
   // `bindingsFor`, not a raw `bindings[id]`: $bindings is seeded at module init
   // from the actions known THEN, so a plugin action contributed later isn't in
   // it and a raw lookup renders no hint at all. The resolver falls through to
-  // the stored override and the action's own defaults. Subscribing to the
-  // registry version repaints the hint when that late registration lands.
-  useStore($registryVersion)
-
-  const rebindable = bindingsFor(actionId, bindings)[0]
+  // the stored override and the action's own defaults. Pass the snapshot
+  // explicitly so the compiler sees that a late registration changes the hint.
+  const contributions = useStore($keybindContributions)
+  const rebindable = bindingsFor(actionId, bindings, contributions)[0]
 
   if (rebindable) {
     return formatCombo(rebindable)

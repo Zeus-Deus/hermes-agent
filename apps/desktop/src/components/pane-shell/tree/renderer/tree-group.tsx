@@ -13,11 +13,12 @@ import { useStore } from '@nanostores/react'
 import {
   type ComponentProps,
   type CSSProperties,
-  Fragment,
+  memo,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState
 } from 'react'
@@ -40,7 +41,6 @@ import {
 } from '@/components/ui/pane-tab'
 import { usePaneTabKeyboard } from '@/components/ui/pane-tab-keyboard'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
-import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
@@ -112,6 +112,7 @@ import { usePanelTitlebar } from './panel-titlebar'
 import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { dragFoldOf, paneChrome, type TrackContext } from './track-model'
+import { usePaneIndex } from './use-pane-index'
 import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
 import { useZoneHeader } from './zone-header-provider'
@@ -625,6 +626,200 @@ function beginOrTapTabDrag(params: {
   }
 }
 
+function tabMetadata(paneFor: TrackContext['paneFor'], panesWithCloser: ReadonlySet<string>) {
+  return {
+    // The workspace can empty to a fresh draft without leaving the tree.
+    // Hide-only panes (Sessions / Bots) opt out of every close gesture.
+    closeableTab(paneId: string) {
+      const chrome = paneChrome(paneFor(paneId))
+
+      return !chrome.hideOnly && (!chrome.uncloseable || panesWithCloser.has(paneId))
+    },
+    tabLabel(paneId: string) {
+      const pane = paneFor(paneId)
+
+      return paneChrome(pane).tabTitle?.() ?? pane?.title ?? paneId
+    },
+    // Resolve the drag ghost / edit veil against the loaded locale at use time.
+    tabText(paneId: string) {
+      const pane = paneFor(paneId)
+
+      return paneChrome(pane).tabTitleText?.() ?? pane?.title ?? paneId
+    }
+  }
+}
+
+interface StripActions {
+  activateTab: (paneId: string) => void
+  activeId: string
+  shown: readonly string[]
+  stripRef: RefObject<HTMLDivElement | null>
+  tabCount: (count: number) => string
+  tabKeyboardProps: ReturnType<typeof usePaneTabKeyboard>
+}
+
+// Event handlers need the latest committed order and selection anchor,
+// not the ones captured when a still-idle tab last painted.
+function useStripActions(bindings: StripActions) {
+  const actions = useRef(bindings)
+  useLayoutEffect(() => {
+    actions.current = bindings
+  })
+
+  return actions
+}
+
+function activateGroupTab(node: GroupNode, paneId: string) {
+  noteActiveTreeGroup(node.id)
+  clearTabSelection()
+
+  if (node.minimized) {
+    restoreTreePane(paneId)
+  }
+
+  activateTreePane(node.id, paneId)
+}
+
+interface StripTabProps {
+  actions: RefObject<StripActions>
+  chrome: ReturnType<typeof paneChrome>
+  closeable: boolean
+  current: boolean
+  groupId: string
+  label: ReactNode
+  minimized: boolean
+  paneId: string
+  pinned: boolean
+  selected: boolean
+  slot: number
+  tabIndex: number
+  title: string
+}
+
+function StripTab({
+  actions,
+  chrome,
+  closeable,
+  current,
+  groupId,
+  label,
+  minimized,
+  paneId,
+  pinned,
+  selected,
+  slot,
+  tabIndex,
+  title
+}: StripTabProps) {
+  const keyboard = () => actions.current.tabKeyboardProps(paneId)
+  const tab = (
+    <PaneTab
+      active={current && !minimized}
+      aria-label={title}
+      aria-selected={current}
+      data-pane-tab-id={paneId}
+      data-pinned-tab={tabPinnedFlag(pinned)}
+      data-tree-tab={paneId}
+      onActivate={() => actions.current.activateTab(paneId)}
+      onBlur={e => keyboard().onBlur(e)}
+      onClose={closeable ? () => closeTabPane(paneId) : undefined}
+      onFocus={e => keyboard().onFocus(e)}
+      onKeyDown={e => keyboard().onKeyDown(e)}
+      onPointerDown={e => {
+        const { activateTab, activeId, shown, stripRef, tabCount } = actions.current
+
+        // Selection edits precede activate/drag. PaneTab already claimed
+        // ⌘-click to close, and ⌃-click stays the macOS context menu.
+        if (e.button === 0 && e.shiftKey) {
+          e.preventDefault()
+          e.stopPropagation()
+          selectTabRange(groupId, shown, paneId, activeId)
+
+          return
+        }
+
+        if (isToggleSelectClick(e)) {
+          e.preventDefault()
+          e.stopPropagation()
+          toggleTabSelected(groupId, paneId, activeId)
+
+          return
+        }
+
+        // Tabs ACTIVATE (restoring a collapsed group). Minimize
+        // lives on the chevron — overloading the active tab made
+        // double-click a minimize/restore/hide lottery. A plain
+        // click also collapses any multi-tab selection back to the
+        // one tab (Chrome semantics).
+        const onTap = () => activateTab(paneId)
+
+        // Claim the press so the STRIP's own pane-drag handler
+        // (parent onPointerDown) can't also fire. startPaneDrag
+        // does this internally; the session drag (shared with
+        // sidebar rows) doesn't, so do it here for both paths.
+        if (e.button === 0) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+
+        // Dragging a SELECTED tab carries the whole selection as
+        // one block through the generic pane move — a multi-tab
+        // drag outranks the pane's own tab drag (the session drop
+        // language is single-session).
+        const dragSelection = selectionFor(groupId, shown, paneId)
+
+        if (dragSelection) {
+          startPaneDrag(
+            paneId,
+            e,
+            onTap,
+            stripRef.current ? { groupId, strip: stripRef.current } : undefined,
+            tabCount(dragSelection.length),
+            dragSelection
+          )
+
+          return
+        }
+
+        // A pane may own its tab drag (a session tab speaks the
+        // session drop language — link/stack/split); `false` defers
+        // to the generic pane move (the workspace tab on a fresh
+        // draft has no session to link).
+        beginOrTapTabDrag({
+          chrome,
+          e,
+          groupId,
+          onTap,
+          paneId,
+          pinned,
+          strip: stripRef.current,
+          title
+        })
+      }}
+      role="tab"
+      selected={selected}
+      style={tabCursorStyle(pinned)}
+      tabIndex={tabIndex}
+    >
+      {chrome.tabLead ? (
+        <span className="ml-2 -mr-1 flex shrink-0 items-center">
+          <TabKeyHint groupId={groupId} slot={slot}>
+            {chrome.tabLead()}
+          </TabKeyHint>
+        </span>
+      ) : null}
+      <PaneTabLabel>{label}</PaneTabLabel>
+    </PaneTab>
+  )
+
+  return chrome.tabWrap ? chrome.tabWrap(tab) : tab
+}
+
+// A session's lead and menu subscribe to their own stores. Switching two
+// tabs must not recommit hundreds of unchanged Radix trees. Other pane kinds
+// may resolve live chrome at render time and keep their original behavior.
+const SessionStripTab = memo(StripTab)
+
 function WindowControlsDragSpacer({ overlap }: { overlap: ReturnType<typeof useWindowControlsOverlap> }) {
   const drag = windowControlsDragOverlap(overlap)
 
@@ -713,7 +908,7 @@ export function TreeGroup({
       setMenuHit(hit)
     }
   }
-  const panes = useContributions('panes')
+  const paneIndex = usePaneIndex(node.panes)
   const stableHosts = useStablePaneHosts()
   // Coarse drag flag only (set once at drag start/end). The per-frame drop
   // HINT lives in ZoneDropOverlay so a moving pointer re-renders the tiny
@@ -736,7 +931,7 @@ export function TreeGroup({
   // subscription costs nothing on a normal render.
   const paneEpochs = useStore($treePaneEpochs)
 
-  const paneFor = (id: string) => panes.find(p => p.id === id)
+  const paneFor = (id: string) => paneIndex.get(id)
 
   // Unregistered (plugin not loaded), chrome-toggled-off, and narrow-collapsed
   // panes drop out of the header; the active pane falls back to the first
@@ -883,34 +1078,16 @@ export function TreeGroup({
   // MAIN strands the whole app behind a strip.
   const minimizable = !shown.some(id => paneChrome(paneFor(id)).uncloseable)
 
-  // Middle-click / ⌘-click on a tab: one routing for every tab kind, the same
-  // one the zone menu's Close and ⌘W use.
-  const closeTab = (paneId: string) => closeTabPane(paneId)
-
-  const activateTab = (paneId: string) => {
-    noteActiveTreeGroup(node.id)
-    clearTabSelection()
-
-    if (node.minimized) {
-      restoreTreePane(paneId)
-    }
-
-    activateTreePane(node.id, paneId)
-  }
-
-  // A pane whose store owns Close keeps the gesture even when the pane itself
-  // is uncloseable — the workspace tab empties to a fresh draft rather than
-  // leaving the tree. Hide-only chrome (sessions / Bots) opts out of every
-  // close gesture: its tabs are shown/hidden (zone menu, ⌘K), never closed —
-  // an accidental ✕ on standing chrome removed Bot Mode until the next launch.
-  const closeableTab = (paneId: string) =>
-    !paneChrome(paneFor(paneId)).hideOnly && (!paneChrome(paneFor(paneId)).uncloseable || panesWithCloser.has(paneId))
-
-  // A pane's own live label when it has one, else its registered string.
-  const tabLabel = (paneId: string) => paneChrome(paneFor(paneId)).tabTitle?.() ?? paneFor(paneId)?.title ?? paneId
-  // String twin of `tabLabel` for the drag ghost / edit veil: resolved at
-  // drag start, so a locale-following pane reads its LOADED-locale label.
-  const tabText = (paneId: string) => paneChrome(paneFor(paneId)).tabTitleText?.() ?? paneFor(paneId)?.title ?? paneId
+  const { closeableTab, tabLabel, tabText } = tabMetadata(paneFor, panesWithCloser)
+  const activateTab = (paneId: string) => activateGroupTab(node, paneId)
+  const stripActions = useStripActions({
+    activateTab,
+    activeId,
+    shown,
+    stripRef,
+    tabCount: t.zones.tabCount,
+    tabKeyboardProps
+  })
 
   const { minimizeZone, toggleCollapse } = zoneCollapse({ activeId, node, parentAxis, paneFor, shown, zone: ref })
 
@@ -970,7 +1147,7 @@ export function TreeGroup({
                   event.stopPropagation()
                   activateTab(paneId)
                 }}
-                onClose={closeable ? () => closeTab(paneId) : undefined}
+                onClose={closeable ? () => closeTabPane(paneId) : undefined}
                 role="tab"
                 side={railSide}
                 vertical
@@ -1053,114 +1230,27 @@ export function TreeGroup({
                 }
               >
                 {orderedShown.map((paneId, index) => {
-                  const isActive = paneId === activeId && !node.minimized
-                  const chrome = paneChrome(paneFor(paneId))
-                  const isPinnedFirst = paneId === pinFirstPaneId
-                  const closeable = tabCloseableFlag(isPinnedFirst, closeableTab(paneId))
-                  const title = tabText(paneId)
-                  const isSelected = tabSelection?.groupId === node.id && tabSelection.ids.has(paneId)
+                  const pinned = paneId === pinFirstPaneId
+                  const Tab = isSessionStripPane(paneId) ? SessionStripTab : StripTab
 
-                  const tab = (
-                    <PaneTab
-                      {...tabKeyboardProps(paneId)}
-                      active={isActive}
-                      aria-label={title}
-                      aria-selected={paneId === activeId}
-                      data-pinned-tab={tabPinnedFlag(isPinnedFirst)}
-                      data-tree-tab={paneId}
+                  return (
+                    <Tab
+                      actions={stripActions}
+                      chrome={paneChrome(paneFor(paneId))}
+                      closeable={tabCloseableFlag(pinned, closeableTab(paneId))}
+                      current={paneId === activeId}
+                      groupId={node.id}
                       key={paneId}
-                      onActivate={() => activateTab(paneId)}
-                      onClose={closeable ? () => closeTab(paneId) : undefined}
-                      onPointerDown={e => {
-                        // Chrome's tab-selection grammar, ahead of activate/drag:
-                        // off-Mac) toggles. Neither activates nor starts a drag —
-                        // the press IS the selection edit. ⌘-click stays close
-                        // (PaneTab claims it first) and ⌃-click stays the macOS
-                        // context menu.
-                        if (e.button === 0 && e.shiftKey) {
-                          e.preventDefault()
-                          e.stopPropagation()
-                          selectTabRange(node.id, shown, paneId, activeId)
-
-                          return
-                        }
-
-                        if (isToggleSelectClick(e)) {
-                          e.preventDefault()
-                          e.stopPropagation()
-                          toggleTabSelected(node.id, paneId, activeId)
-
-                          return
-                        }
-
-                        // Tabs ACTIVATE (restoring a collapsed group). Minimize
-                        // lives on the chevron — overloading the active tab made
-                        // double-click a minimize/restore/hide lottery. A plain
-                        // click also collapses any multi-tab selection back to the
-                        // one tab (Chrome semantics).
-                        const onTap = () => activateTab(paneId)
-
-                        // Claim the press so the STRIP's own pane-drag handler
-                        // (parent onPointerDown) can't also fire. startPaneDrag
-                        // does this internally; the session drag (shared with
-                        // sidebar rows) doesn't, so do it here for both paths.
-                        if (e.button === 0) {
-                          e.preventDefault()
-                          e.stopPropagation()
-                        }
-
-                        // Dragging a SELECTED tab carries the whole selection as
-                        // one block through the generic pane move — a multi-tab
-                        // drag outranks the pane's own tab drag (the session drop
-                        // language is single-session).
-                        const dragSelection = selectionFor(node.id, shown, paneId)
-
-                        if (dragSelection) {
-                          startPaneDrag(
-                            paneId,
-                            e,
-                            onTap,
-                            stripRef.current ? { groupId: node.id, strip: stripRef.current } : undefined,
-                            t.zones.tabCount(dragSelection.length),
-                            dragSelection
-                          )
-
-                          return
-                        }
-
-                        // A pane may own its tab drag (a session tab speaks the
-                        // session drop language — link/stack/split); `false` defers
-                        // to the generic pane move (the workspace tab on a fresh
-                        // draft has no session to link).
-                        beginOrTapTabDrag({
-                          chrome,
-                          e,
-                          groupId: node.id,
-                          onTap,
-                          paneId,
-                          pinned: isPinnedFirst,
-                          strip: stripRef.current,
-                          title
-                        })
-                      }}
-                      role="tab"
-                      selected={isSelected}
-                      style={tabCursorStyle(isPinnedFirst)}
-                    >
-                      {chrome.tabLead ? (
-                        <span className="ml-2 -mr-1 flex shrink-0 items-center">
-                          <TabKeyHint groupId={node.id} slot={index + 1}>
-                            {chrome.tabLead()}
-                          </TabKeyHint>
-                        </span>
-                      ) : null}
-                      <PaneTabLabel>{tabLabel(paneId)}</PaneTabLabel>
-                    </PaneTab>
+                      label={tabLabel(paneId)}
+                      minimized={Boolean(node.minimized)}
+                      paneId={paneId}
+                      pinned={pinned}
+                      selected={tabSelection?.groupId === node.id && tabSelection.ids.has(paneId)}
+                      slot={index + 1}
+                      tabIndex={tabKeyboardProps(paneId).tabIndex}
+                      title={tabText(paneId)}
+                    />
                   )
-
-                  // A pane may wrap ITS tab in a domain menu (session verbs on a
-                  // tile tab); the wrapper needs the key since it's the root.
-                  return <Fragment key={paneId}>{chrome.tabWrap ? chrome.tabWrap(tab) : tab}</Fragment>
                 })}
 
                 {/* Plain "+" after the last tab — it mints another tab of the kind

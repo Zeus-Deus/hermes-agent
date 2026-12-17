@@ -530,17 +530,22 @@ function useUserBubbleClamp(readOnly: boolean, touch: boolean) {
     // limit. Without a resolved max-height (jsdom) fall back to two lines of
     // the wrapper's line-height.
     if (!clampHeightRef.current) {
-      const clamped = outer.classList.contains('sticky-human-clamp')
+      // Even re-adding a class the element already has invalidates its
+      // descendants. Keep a normal observer delivery read-only.
+      const needsClamp = !outer.classList.contains('sticky-human-clamp')
 
-      outer.classList.add('sticky-human-clamp')
+      if (needsClamp) {
+        outer.classList.add('sticky-human-clamp')
+      }
+
       const max = parseFloat(getComputedStyle(outer).maxHeight)
-      outer.classList.toggle('sticky-human-clamp', clamped)
-      const lineHeight = parseFloat(getComputedStyle(inner).lineHeight) || 20
+      clampHeightRef.current = Number.isFinite(max) ? max : (parseFloat(getComputedStyle(inner).lineHeight) || 20) * 2
 
-      clampHeightRef.current = Number.isFinite(max) ? max : lineHeight * 2
+      if (needsClamp) {
+        outer.classList.remove('sticky-human-clamp')
+      }
     }
 
-    outer.style.setProperty('--human-msg-full', `${fullHeight}px`)
     setBodyClamped(fullHeight > clampHeightRef.current + 1)
   }, [])
 

@@ -138,6 +138,30 @@ describe('ThreadTimeline idle work', () => {
     expect(container.querySelector('[data-slot="thread-timeline-popover"]')).toBeNull()
     expect(screen.queryByText('prompt 0')).toBeNull()
   })
+
+  it('only mounts a preview for the requested tick and keeps focus on its button', async () => {
+    messages = transcript(5000)
+    const { container } = renderTimeline()
+    const rail = container.querySelector<HTMLElement>('[data-slot="thread-timeline-ticks"]')!
+    const tick = screen.getByRole('button', { name: 'prompt 0' })
+    const triggers = () => rail.querySelectorAll('[data-slot="tooltip-trigger"]')
+    expect(triggers()).toHaveLength(0)
+
+    fireEvent.pointerEnter(tick, { pointerType: 'mouse' })
+    fireEvent.pointerMove(tick, { pointerType: 'mouse' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect((await screen.findByRole('tooltip')).textContent).toBe('prompt 0')
+    expect(triggers()).toHaveLength(1)
+    fireEvent.pointerLeave(tick)
+    expect(triggers()).toHaveLength(0)
+
+    fireEvent.keyDown(rail, { key: 'Tab' })
+    act(() => tick.focus())
+    expect((await screen.findByRole('tooltip')).textContent).toBe('prompt 0')
+    fireEvent.keyDown(tick, { key: 'Escape' })
+    expect(screen.queryByRole('tooltip')).toBeNull()
+    expect(tick.ownerDocument.activeElement).toBe(tick)
+  })
 })
 
 describe('ThreadTimeline availability', () => {

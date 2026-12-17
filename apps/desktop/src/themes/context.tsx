@@ -13,7 +13,7 @@ import { ensureContrast, mix, parseColor } from '@hermes/shared/color'
 import { useStore } from '@nanostores/react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 
-import { $registryVersion } from '@/contrib/registry'
+import { useContributions } from '@/contrib/react/use-contributions'
 import { matchesQuery, useMediaQuery } from '@/hooks/use-media-query'
 import { persistString, persistStringRecord, storedString, storedStringRecord } from '@/lib/storage'
 import { recordFeatureUse } from '@/store/desktop-metrics'
@@ -45,7 +45,7 @@ import {
 import { $pendingModeApply } from './request'
 import { retintTheme } from './retint'
 import type { DesktopTheme, DesktopThemeColors, DesktopThemeTypography } from './types'
-import { $userThemes, listAllThemes, resolveTheme } from './user-themes'
+import { $userThemes, listAllThemes, resolveTheme, THEMES_AREA } from './user-themes'
 
 // Legacy global skin (pre per-profile themes). Still the inheritance fallback
 // for any profile without its own assignment, so single-profile users and old
@@ -592,7 +592,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   const backendThemes = useStore($backendThemes)
   const backendProfileSkins = useStore($backendProfileSkins)
   const backendCustomCSS = useStore($backendCustomCSS)
-  const registryVersion = useStore($registryVersion)
+  // Session-specific commands and panes come and go on navigation. Only a
+  // palette registration can change the theme or justify repainting :root.
+  const themeContributions = useContributions(THEMES_AREA)
 
   const portalShell = usePortalShell()
 
@@ -605,9 +607,9 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
           label,
           description
         })),
-    // userThemes + backendThemes + registryVersion ARE listAllThemes' reactivity.
+    // The three theme sources are listAllThemes' reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [portalShell, userThemes, backendThemes, registryVersion]
+    [portalShell, userThemes, backendThemes, themeContributions]
   )
 
   const [themeName, setThemeNameState] = useState<null | string>(() =>
@@ -666,7 +668,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // normalizeSkin resolves through the merged registry and the shell's default;
     // the stores are its reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [effectiveThemeName, portalShell, userThemes, backendThemes, registryVersion]
+    [effectiveThemeName, portalShell, userThemes, backendThemes, themeContributions]
   )
 
   const paintedName = preview ? preview.name : committedName
@@ -679,7 +681,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // skin (live theme authoring) must repaint, not just a name switch. The
     // backend CSS store matters the same way for built-in-named user skins.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, registryVersion]
+    [paintedName, paintedMode, userThemes, backendThemes, backendCustomCSS, themeContributions]
   )
 
   // Unsaved accent preview (dev picker, onboarding accent card). `null` returns

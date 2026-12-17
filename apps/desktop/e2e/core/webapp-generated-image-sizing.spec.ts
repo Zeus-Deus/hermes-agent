@@ -328,6 +328,36 @@ async function assertViewportContainment(page: Page, vp: ViewportSpec, geometry:
   }
 }
 
+// Measure Blink's work, not wall time. Neither Radix's focus guards nor the document scroll lock
+// should make every message behind the lightbox participate in a style update.
+async function assertLocalLightboxUpdates(page: Page, exercise: () => Promise<void>) {
+  const cdp = await page.context().newCDPSession(page)
+  const size = await page.locator('#root *').count()
+  const counts: number[] = []
+  cdp.on('Tracing.dataCollected', ({ value }) => {
+    for (const event of value) {
+      // Playwright declares trace args as a string. Blink sends a structured object.
+      const args: unknown = event.args
+      if (event.name === 'UpdateLayoutTree' && args && typeof args === 'object' && 'elementCount' in args) {
+        counts.push(Number(args.elementCount))
+      }
+    }
+  })
+
+  try {
+    await cdp.send('Tracing.start', { categories: '-*,devtools.timeline' })
+    await exercise()
+    const complete = new Promise<void>(resolve => cdp.once('Tracing.tracingComplete', () => resolve()))
+    await cdp.send('Tracing.end')
+    await complete
+  } finally {
+    await cdp.detach()
+  }
+
+  expect(Math.max(...counts)).toBeGreaterThan(0)
+  expect(Math.max(...counts), 'the lightbox must not restyle the whole window').toBeLessThan(size * 0.75)
+}
+
 async function assertDesktopFitAndLightbox(page: Page, geometry: ViewportGeometry): Promise<void> {
   const square = geometry.items.find(item => item.label === 'gen-square')!
   const landscape = geometry.items.find(item => item.label === 'gen-landscape')!
@@ -339,7 +369,8 @@ async function assertDesktopFitAndLightbox(page: Page, geometry: ViewportGeometr
   expect(landscape.height).toBeLessThanOrEqual(362)
 
   // Clicking opens ImageLightbox meaningfully larger than the inline preview.
-  await page.locator('[data-slot="aui_generated-image"] button').first().click()
+  const opener = page.locator('[data-slot="aui_generated-image"] button').first()
+  await opener.click()
   const dialog = page.locator('[data-slot="dialog-content"][data-variant="media-lightbox"]')
   await expect(dialog).toBeVisible({ timeout: 5_000 })
 
@@ -350,8 +381,30 @@ async function assertDesktopFitAndLightbox(page: Page, geometry: ViewportGeometr
     `lightbox (${Math.round(lightboxHeight)}px) expands visibly beyond inline square (${Math.round(square.height)}px)`
   ).toBeGreaterThan(square.height * 1.25)
 
+  const hitsBackdrop = await page.evaluate(() =>
+    Boolean(document.elementFromPoint(16, 300)?.closest('[data-slot="dialog-overlay"]'))
+  )
+  expect(hitsBackdrop).toBe(true)
+  await expect(dialog.locator(':focus')).toHaveCount(1)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden({ timeout: 5_000 })
+  await expect(opener).toBeFocused()
+}
+
+async function assertReducedMotionHandoff(page: Page) {
+  // The generation placeholder must retire once the decoded image takes over,
+  // even when a pane switch doesn't animate the transcript.
+  await expect(page.locator('[data-slot="aui_generated-image"] canvas')).toHaveCount(0)
+  const transitions = await page.locator('[data-slot="aui_thread-viewport"]').evaluate(viewport => {
+    const previous = viewport.style.visibility
+    viewport.style.visibility = 'hidden'
+    const pending = viewport.getAnimations().filter(animation => animation instanceof CSSTransition)
+    viewport.style.visibility = previous
+
+    return pending.map(animation => animation.transitionProperty)
+  })
+
+  expect(transitions).not.toContain('visibility')
 }
 
 test('generated and inline images fit inside the chat viewport across viewports and expand in the lightbox', async () => {
@@ -369,6 +422,7 @@ test('generated and inline images fit inside the chat viewport across viewports 
 
       await expect(page.getByText('Done comparing generated images.')).toBeVisible({ timeout: 30_000 })
       await waitForDecodedImages(page, ITEM_LABELS.length)
+      await assertReducedMotionHandoff(page)
 
       for (const vp of VIEWPORTS) {
         const geometry = await measureViewportGeometry(page, vp)
@@ -377,7 +431,7 @@ test('generated and inline images fit inside the chat viewport across viewports 
 
       // Restore 1280x800 before verifying desktop landscape width + click-to-expand lightbox.
       const desktopGeometry = await measureViewportGeometry(page, VIEWPORTS[0]!)
-      await assertDesktopFitAndLightbox(page, desktopGeometry)
+      await assertLocalLightboxUpdates(page, () => assertDesktopFitAndLightbox(page, desktopGeometry))
     } finally {
       await context.close()
     }

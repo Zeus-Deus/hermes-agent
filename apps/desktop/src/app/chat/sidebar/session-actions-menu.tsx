@@ -26,7 +26,7 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { renameSession } from '@/hermes'
-import { useI18n } from '@/i18n'
+import { type Translations, useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
@@ -524,7 +524,114 @@ function openInNewTabMenuItem({
   }
 }
 
-function useSessionActions({
+function tabActionItems(t: Translations, paneId?: string, onClose?: () => void): ActionItemSpec[] {
+  const items: ActionItemSpec[] = []
+  const add = (icon: string, label: string, select: () => void, disabled = false) => {
+    items.push({
+      disabled,
+      icon,
+      label,
+      onSelect: () => {
+        triggerHaptic('selection')
+        select()
+      }
+    })
+  }
+
+  if (paneId) {
+    add('refresh', t.zones.reload, () => reloadTreePane(paneId))
+  }
+
+  if (onClose) {
+    add('close', t.common.close, onClose)
+  }
+
+  if (paneId) {
+    const { all, others, right } = treeTabCloseTargets(paneId)
+    add('close-all', t.zones.closeOthers, () => closeOtherTreeTabs(paneId), !others)
+    add('arrow-right', t.zones.closeToRight, () => closeTreeTabsToRight(paneId), !right)
+    add(
+      'clear-all',
+      t.zones.closeAll,
+      () => {
+        // Persist-close tiles first, or Bot Mode rehydrates them (#94137).
+        closeAllOpenSessionTiles(paneId)
+        closeAllTreeTabs(paneId)
+      },
+      !all
+    )
+  }
+
+  return items
+}
+
+function archiveAndDeleteItems(
+  t: Translations,
+  { archived, onArchive, onDelete, title }: Pick<SessionActions, 'archived' | 'onArchive' | 'onDelete' | 'title'>
+): ActionItemSpec[] {
+  const r = t.sidebar.row
+
+  // DANGER — put it away / destroy it (delete stays last, destructive-red).
+  return [
+    {
+      disabled: !onArchive,
+      // Already archived (the Archived view): the same verb restores the row
+      // instead of re-archiving it (#98813). The wiring dispatches the shared
+      // onArchive callback to the restore path based on the row's state. No
+      // unarchive codicon exists, so the restore item carries the ArchiveOff
+      // glyph the Settings → Archived Chats restore button already uses.
+      icon: archived ? undefined : 'archive',
+      iconNode: archived ? <ArchiveOff className="size-3.5" /> : undefined,
+      label: archived ? r.unarchive : r.archive,
+      onSelect: () => {
+        triggerHaptic('selection')
+        onArchive?.()
+      }
+    },
+    {
+      className: 'text-destructive focus:text-destructive',
+      disabled: !onDelete,
+      icon: 'trash',
+      label: t.common.delete,
+      onSelect: () => {
+        triggerHaptic('warning')
+
+        // Deleting is irreversible (the CLI path asks y/N; the desktop used to
+        // fire instantly on click). Gate it behind an explicit confirm — see
+        // #61470. The dialog owns the delete call, so every surface that routes
+        // through this menu (sidebar rows, tab menus, the chat header) gets the
+        // guard for free.
+        if (onDelete) {
+          // The question lives in the shell-level confirm() host, not this
+          // menu: the sidebar unmounts at the narrow breakpoint, and a dialog
+          // owned here would vanish mid-resize. The host keeps it open.
+          void confirm({
+            busyLabel: r.deleting,
+            confirmLabel: t.common.delete,
+            description: r.deleteDesc(title),
+            destructive: true,
+            doneLabel: r.deleted,
+            onConfirm: async () => onDelete(),
+            title: r.deleteTitle
+          })
+        }
+      },
+      variant: 'destructive'
+    }
+  ]
+}
+
+interface SessionActionItemsProps extends SessionActions {
+  kit: MenuKit
+  onRename: () => void
+}
+
+// Every mounted tab and sidebar row owns a menu. Read their action state only
+// inside the menu's presence boundary: even a closed tab used to scan its
+// entire group for close targets on every switch.
+function SessionActionItems({
+  kit,
+  onRename,
   sessionId,
   title,
   pinned = false,
@@ -543,7 +650,7 @@ function useSessionActions({
   renameable = true,
   surface = 'row',
   tabPaneId
-}: SessionActions) {
+}: SessionActionItemsProps) {
   const { t } = useI18n()
   const r = t.sidebar.row
   const scope = useStore($apiRequestScope)
@@ -551,15 +658,6 @@ function useSessionActions({
   const portal = usePortalShell()
 
   const actionScope = sessionActionScope(ownerRoute, profile, ambientOnly, scope.profile)
-  const [renameOpen, setRenameOpen] = useState(false)
-  // The rename item opens a Dialog. When a menu closes, Radix restores focus to
-  // its trigger — for a sidebar row that trigger is the row's own <button>, so
-  // focus lands there instead of the dialog's input: Space then activates the
-  // row (selecting the session) and the arrow keys move the list rather than
-  // the caret. Suppress that one restore so the dialog keeps focus; every other
-  // action leaves the restore alone (it's the correct behavior for them). Mirrors
-  // the project menu's appearance-popover guard.
-  const suppressCloseFocusRef = useRef(false)
   const isRemote = useStore($connection)?.mode === 'remote'
   // The row's finished-unread dot is cleared by opening the session (main or
   // tile) — this menu item is the explicit escape hatch for the rest. Read as
@@ -651,8 +749,7 @@ function useSessionActions({
             onSelect: () => {
               triggerHaptic('selection')
               // Keep focus off the row trigger so it lands in the dialog input.
-              suppressCloseFocusRef.current = true
-              setRenameOpen(true)
+              onRename()
             }
           })
         ]
@@ -721,125 +818,11 @@ function useSessionActions({
     })
   ]
 
-  // TAB — verbs that act on the strip (tabs only; a row isn't a tab).
-  const closeTargets = surface === 'tab' && tabPaneId ? treeTabCloseTargets(tabPaneId) : null
+  const tabItems = surface === 'tab' ? tabActionItems(t, tabPaneId, onClose) : []
 
-  const tabItems: ActionItemSpec[] =
-    surface === 'tab'
-      ? [
-          ...(tabPaneId
-            ? [
-                spec({
-                  icon: 'refresh',
-                  label: t.zones.reload,
-                  onSelect: () => {
-                    triggerHaptic('selection')
-                    reloadTreePane(tabPaneId)
-                  }
-                })
-              ]
-            : []),
-          ...(onClose
-            ? [
-                spec({
-                  disabled: false,
-                  icon: 'close',
-                  label: t.common.close,
-                  onSelect: () => {
-                    triggerHaptic('selection')
-                    onClose()
-                  }
-                })
-              ]
-            : []),
-          ...(tabPaneId
-            ? [
-                spec({
-                  disabled: !closeTargets?.others,
-                  icon: 'close-all',
-                  label: t.zones.closeOthers,
-                  onSelect: () => {
-                    triggerHaptic('selection')
-                    closeOtherTreeTabs(tabPaneId)
-                  }
-                }),
-                spec({
-                  disabled: !closeTargets?.right,
-                  icon: 'arrow-right',
-                  label: t.zones.closeToRight,
-                  onSelect: () => {
-                    triggerHaptic('selection')
-                    closeTreeTabsToRight(tabPaneId)
-                  }
-                }),
-                spec({
-                  disabled: !closeTargets?.all,
-                  icon: 'clear-all',
-                  label: t.zones.closeAll,
-                  onSelect: () => {
-                    triggerHaptic('selection')
-                    // Persist-close session tiles before dismissing the
-                    // remaining tree panes, or Bot Mode rehydrates them
-                    // from the shared tile bucket (#94137).
-                    closeAllOpenSessionTiles(tabPaneId)
-                    closeAllTreeTabs(tabPaneId)
-                  }
-                })
-              ]
-            : [])
-        ]
-      : []
+  const dangerItems = archiveAndDeleteItems(t, { archived, onArchive, onDelete, title })
 
-  // DANGER — put it away / destroy it (delete stays last, destructive-red).
-  const dangerItems: ActionItemSpec[] = [
-    spec({
-      disabled: !onArchive,
-      // Already archived (the Archived view): the same verb restores the row
-      // instead of re-archiving it (#98813). The wiring dispatches the shared
-      // onArchive callback to the restore path based on the row's state. No
-      // unarchive codicon exists, so the restore item carries the ArchiveOff
-      // glyph the Settings → Archived Chats restore button already uses.
-      icon: archived ? undefined : 'archive',
-      iconNode: archived ? <ArchiveOff className="size-3.5" /> : undefined,
-      label: archived ? r.unarchive : r.archive,
-      onSelect: () => {
-        triggerHaptic('selection')
-        onArchive?.()
-      }
-    }),
-    {
-      className: 'text-destructive focus:text-destructive',
-      disabled: !onDelete,
-      icon: 'trash',
-      label: t.common.delete,
-      onSelect: () => {
-        triggerHaptic('warning')
-
-        // Deleting is irreversible (the CLI path asks y/N; the desktop used to
-        // fire instantly on click). Gate it behind an explicit confirm — see
-        // #61470. The dialog owns the delete call, so every surface that routes
-        // through this menu (sidebar rows, tab menus, the chat header) gets the
-        // guard for free.
-        if (onDelete) {
-          // The question lives in the shell-level confirm() host, not this
-          // menu: the sidebar unmounts at the narrow breakpoint, and a dialog
-          // owned here would vanish mid-resize. The host keeps it open.
-          void confirm({
-            busyLabel: r.deleting,
-            confirmLabel: t.common.delete,
-            description: r.deleteDesc(title),
-            destructive: true,
-            doneLabel: r.deleted,
-            onConfirm: async () => onDelete(),
-            title: r.deleteTitle
-          })
-        }
-      },
-      variant: 'destructive'
-    }
-  ]
-
-  const renderItems = (kit: MenuKit) => (
+  return (
     <>
       {openItems.map(item => renderActionItem(kit, item))}
       {openItems.length > 0 && <kit.Separator />}
@@ -909,7 +892,19 @@ function useSessionActions({
       )}
     </>
   )
+}
 
+function useSessionActions(actions: SessionActions) {
+  const { ownerRoute, profile, renameable = true, sessionId, title } = actions
+  // Rename outlives the menu. Suppress only the close that opens the dialog,
+  // so Radix doesn't return focus to the row and consume Space or arrow keys.
+  const [renameOpen, setRenameOpen] = useState(false)
+  const suppressCloseFocusRef = useRef(false)
+  const onRename = () => {
+    suppressCloseFocusRef.current = true
+    setRenameOpen(true)
+  }
+  const renderItems = (kit: MenuKit) => <SessionActionItems {...actions} kit={kit} onRename={onRename} />
   const renameDialog = renameable ? (
     <RenameSessionDialog
       currentTitle={title}

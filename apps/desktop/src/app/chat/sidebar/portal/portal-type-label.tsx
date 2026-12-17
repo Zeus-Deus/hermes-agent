@@ -239,8 +239,7 @@ export function PortalTypeLabel({
     }
   }, [transitionStartedAt])
 
-  // A layout effect, so it runs before the row's own layout effects record the title's new width: the
-  // row reveals from the width the title had before this label changed.
+  // Capture the previous title width before ResizeObserver delivers this label's layout.
   useLayoutEffect(() => {
     if (startedNew && active && active.duration > 0) {
       onTransitionStart?.(active.revealAt)

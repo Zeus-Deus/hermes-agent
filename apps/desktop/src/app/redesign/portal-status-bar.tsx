@@ -448,7 +448,7 @@ export function PortalSystemStatus(props: { contributed: ReadonlySet<string>; it
   const hiddenByViewport = useBarHiddenByViewport()
 
   return (
-    <div data-slot="portal-system-status">
+    <div className="portal-system-status" data-slot="portal-system-status">
       <StatusbarControls
         items={systemStatusItems(props.items, props.contributed, advanced && open && !hiddenByViewport)}
         sidebar

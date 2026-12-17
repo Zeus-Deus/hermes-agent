@@ -135,6 +135,23 @@ test('Webapp loads 2 KB previews on initial transcript open, keeps patch diffs w
       // Structured patch diff card stayed whole and painted without truncation.
       await expect(page.getByText(new RegExp(PATCH_DIFF_TAIL))).toBeVisible({ timeout: 15_000 })
 
+      // Only a few rows of this 220-line patch are on screen. Keep the text
+      // searchable without expanding every token into the transcript, even
+      // when the reader drags the inner scrollbar straight to the end.
+      const card = page.locator('[data-slot="file-diff-panel"]').first()
+      await card.scrollIntoViewIfNeeded()
+      const tokens = card.locator('.shiki .line span[style*="color"]')
+      await expect(tokens.first()).toBeInViewport()
+      expect(await tokens.count()).toBeLessThan(220)
+      const before = await card.evaluate(el => ({ height: el.scrollHeight, text: el.textContent }))
+      expect(before.text?.match(/added_diff_line = True/g)).toHaveLength(220)
+      await card.evaluate(el => {
+        el.scrollTop = el.scrollHeight
+      })
+      await expect(tokens.last()).toBeInViewport()
+      await expect(card.getByText(PATCH_DIFF_TAIL, { exact: true })).toBeInViewport()
+      expect(await card.evaluate(el => ({ height: el.scrollHeight, text: el.textContent }))).toEqual(before)
+
       // Expand the generic tool activity run, then open the `Ran pytest -q` drawer.
       const runToggle = page.locator('[data-slot="tool-run-summary"] button, [data-slot="disclosure-row-toggle"]').first()
       const terminalToggle = page.locator('[data-slot="disclosure-row-toggle"]').filter({ hasText: 'pytest -q' }).first()

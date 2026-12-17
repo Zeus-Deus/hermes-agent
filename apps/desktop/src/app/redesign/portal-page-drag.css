@@ -32,32 +32,34 @@
 
   /* Later in document order than the strip, so these win wherever they cross it. An embedded
      document (a plugin page's SandboxedFrame, a preview) cannot carve its own controls out of
-     the host's drag region, so the frame as a whole takes its clicks. */
-  :root[data-shell='portal']
-    :is([data-overlay-surface][data-page-surface], [data-tree-group][data-zone-page])
-    :is(
-      iframe,
-      webview,
-      embed,
-      object,
-      a[href],
-      button,
-      input,
-      select,
-      textarea,
-      summary,
-      [contenteditable='true'],
-      [role='button'],
-      [role='checkbox'],
-      [role='combobox'],
-      [role='link'],
-      [role='menuitem'],
-      [role='radio'],
-      [role='slider'],
-      [role='switch'],
-      [role='tab'],
-      [tabindex]:not([tabindex='-1'])
-    ) {
-    -webkit-app-region: no-drag;
+     the host's drag region, so the frame as a whole takes its clicks. As with the titlebar, keep
+     the two ancestors separate so the browser can skip this list outside a page. */
+  :is(
+    iframe,
+    webview,
+    embed,
+    object,
+    a[href],
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [contenteditable='true'],
+    [role='button'],
+    [role='checkbox'],
+    [role='combobox'],
+    [role='link'],
+    [role='menuitem'],
+    [role='radio'],
+    [role='slider'],
+    [role='switch'],
+    [role='tab'],
+    [tabindex]:not([tabindex='-1'])
+  ) {
+    :root[data-shell='portal'] [data-overlay-surface][data-page-surface] &,
+    :root[data-shell='portal'] [data-tree-group][data-zone-page] & {
+      -webkit-app-region: no-drag;
+    }
   }
 }

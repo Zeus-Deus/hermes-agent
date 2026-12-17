@@ -5,21 +5,19 @@ import { THREAD_JUMP_SMOOTH_SCROLL, threadJumpAnimation } from './jump-scroll'
 import {
   buildGroups,
   firstVisibleGroupIndex,
-  hasTranscriptTextSelection,
   HIDDEN_TRANSCRIPT_RENDER_BUDGET,
   LIVE_TAIL_MIN_GROUPS,
   LIVE_TAIL_PARTS,
   liveTailStart,
   type MessageGroup,
   nextTranscriptBackfillBudget,
-  resolveThreadScrollTarget,
-  RUN_START_SNAP_THRESHOLD_PX,
   shouldRePinOnTranscriptReload,
-  shouldSnapOnRunStart,
   subscribeToThreadForeground,
   transcriptPaneBudget
 } from './list'
 import { shouldAnchorBeforePrepend } from './prepend-anchor'
+import { hasTranscriptTextSelection, resolveThreadScrollTarget } from './use-reader-hold'
+import { RUN_START_SNAP_THRESHOLD_PX, shouldSnapOnRunStart } from './use-thread-run-start-snap'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -457,8 +455,16 @@ describe('hasTranscriptTextSelection', () => {
   it('returns false when the selection is outside the transcript', () => {
     selectContents(outside)
 
-    expect(window.getSelection()!.isCollapsed).toBe(false)
-    expect(hasTranscriptTextSelection(transcript)).toBe(false)
+    const selection = window.getSelection()!
+    expect(selection.isCollapsed).toBe(false)
+    const collapsed = vi.spyOn(selection, 'isCollapsed', 'get')
+
+    try {
+      expect(hasTranscriptTextSelection(transcript)).toBe(false)
+      expect(collapsed).not.toHaveBeenCalled()
+    } finally {
+      collapsed.mockRestore()
+    }
   })
 })
 

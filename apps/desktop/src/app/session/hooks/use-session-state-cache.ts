@@ -38,7 +38,8 @@ import {
   isSessionInForeground,
   publishSessionState,
   rekeySessionTile,
-  releaseSessionTranscript
+  releaseSessionTranscript,
+  unbindTileRuntime
 } from '@/store/session-states'
 import { migrateVoiceSpokenLines } from '@/store/voice-spoken-lines'
 
@@ -230,6 +231,9 @@ export function useSessionStateCache({
         }
 
         releaseSessionTranscript(runtimeId, state)
+        // A parked tab outlives its evicted history. Leaving this binding in
+        // place makes the remounted pane treat a status-only row as hydrated.
+        unbindTileRuntime(runtimeId)
       }
     })
   }
@@ -458,7 +462,7 @@ export function useSessionStateCache({
   }, [busyRef, setAwaitingResponse, setBusy, setMessages])
 
   const syncSessionStateToView = useCallback(
-    (sessionId: string, state: ClientSessionState, liveDelta = false) => {
+    (sessionId: string, state: ClientSessionState, source: 'resume' | 'update' | 'delta' = 'resume') => {
       // Only the currently-viewed session may stage into the shared `$messages`
       // view. A background session (e.g. one still busy and emitting stream /
       // error updates after the user toggled away) must update its own cache
@@ -476,7 +480,7 @@ export function useSessionStateCache({
       const viewState = suppressTranscriptForView(state, gate ?? null)
 
       syncRuntimeMetadataToView(viewState)
-      pendingViewStateRef.current = { live: liveDelta, sessionId, state: viewState }
+      pendingViewStateRef.current = { live: source === 'delta', sessionId, state: viewState }
 
       // Terminal / attention transitions (turn finished, error, or the agent is
       // now waiting on the user) MUST reach the view immediately. Electron
@@ -490,8 +494,15 @@ export function useSessionStateCache({
       // churning `$messages` and jerking the scroll position while reading.
       // A sealed interim is also a completed reply: auto-speak must receive it
       // while tools continue, without requiring per-token paint in a hidden window.
+      // Rebinding a warm running chat isn't a heartbeat. Publish the gated
+      // snapshot with the new owner, not one frame later with the next token.
+      const switchingTranscript =
+        source === 'resume' && viewSessionIdRef.current !== sessionId && viewState.messages.length > 0
       const isCriticalTransition =
-        !viewState.busy || viewState.needsInput || (viewState.interimBoundaryPending && !viewState.streamId)
+        switchingTranscript ||
+        !viewState.busy ||
+        viewState.needsInput ||
+        (viewState.interimBoundaryPending && !viewState.streamId)
 
       if (isCriticalTransition) {
         if (viewSyncRafRef.current !== null && typeof window !== 'undefined') {
@@ -566,7 +577,7 @@ export function useSessionStateCache({
       // publishSessionState — no manual transition call needed.
       publishSessionState(sessionId, next)
       sessionStateCache.prune()
-      syncSessionStateToView(sessionId, next, liveDelta)
+      syncSessionStateToView(sessionId, next, liveDelta ? 'delta' : 'update')
 
       return next
     },

@@ -30,8 +30,16 @@
   *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* A positive duration opts even unstyled descendants into the default
+       transition-property: all when a whole pane changes visibility. */
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
     scroll-behavior: auto !important;
+  }
+
+  /* Only the placeholder needs transitionend to release its running canvas. */
+  [data-slot='aui_generated-image'] > .transition-opacity {
+    transition-duration: 0.01ms !important;
   }
 }
 
@@ -827,6 +835,8 @@
   }
 
   body {
+    /* Match Radix's explicit declaration even when the value is zero (registration below). */
+    --removed-body-scroll-bar-size: 0px;
     margin: 0;
     background: var(--ui-chat-surface-background);
     color: var(--dt-foreground);
@@ -847,17 +857,19 @@
   :where(
     a,
     .underline,
-    [class~='hover:underline'],
-    [class~='focus:underline'],
-    [class~='focus-visible:underline'],
-    [class~='group-hover:underline'],
-    [class~='peer-hover:underline']
+    .hover\:underline,
+    .focus\:underline,
+    .focus-visible\:underline,
+    .group-hover\:underline,
+    .peer-hover\:underline
   ) {
     text-decoration-color: color-mix(in srgb, currentColor 20%, transparent);
     text-underline-offset: 0.25rem;
   }
 
-  *::selection {
+  /* The highlight cascades through ::selection. A universal selector makes
+     Chromium resolve it again on every node in a restored transcript. */
+  :root::selection {
     background: var(--ui-selection-background);
     color: inherit;
   }
@@ -1448,26 +1460,30 @@
    region (electron#27528, electron#55476, HADESK-386). Content outside a drag
    container needs no carve-out, and must not add one: a no-drag rect there
    only leaks when a scroller is scrolled. */
-:is([data-window-drag], .hud-native-drag)
-  :is(
-    button,
-    label,
-    [role='button'],
-    [role='tab'],
-    [role='slider'],
-    [role='checkbox'],
-    [role='radio'],
-    [role='switch'],
-    [role='combobox'],
-    a[href],
-    input,
-    textarea,
-    select,
-    summary,
-    [contenteditable='true'],
-    [tabindex]:not([tabindex='-1'])
-  ) {
-  -webkit-app-region: no-drag;
+/* Separate ancestor selectors let Blink reject both rules before checking
+   the full list of controls on every token in a transcript. */
+:is(
+  button,
+  label,
+  [role='button'],
+  [role='tab'],
+  [role='slider'],
+  [role='checkbox'],
+  [role='radio'],
+  [role='switch'],
+  [role='combobox'],
+  a[href],
+  input,
+  textarea,
+  select,
+  summary,
+  [contenteditable='true'],
+  [tabindex]:not([tabindex='-1'])
+) {
+  [data-window-drag] &,
+  .hud-native-drag & {
+    -webkit-app-region: no-drag;
+  }
 }
 
 /* The self-drawn caption cluster (- □ ×) is a real interactive surface, never chrome. On
@@ -1480,15 +1496,39 @@
   -webkit-app-region: no-drag;
 }
 
+/* Only panes scroll. Both pieces matter in Blink: declare the unlocked value on body and
+   compare the scroll lock's injected 0px as a length, not an unparsed token stream. Otherwise
+   even a zero-width change invalidates the document. Real scrollbar offsets still inherit. */
+@property --removed-body-scroll-bar-size {
+  syntax: '<length>';
+  initial-value: 0px;
+  inherits: true;
+}
+
 /* A modal layer (a context menu, a dropdown, a dialog) owns the pointer until
    it closes; Radix's scroll lock marks the body for exactly that span. The OS
    hit-tests window-drag regions before the page sees the click, so a press on
    a drag strip (the empty part of a tab bar, the titlebar band) moved the
    window and never reached the layer's outside-click dismiss: the menu stayed
-   open. Nothing drags the window while such a layer is up. */
-body[data-scroll-locked] *,
-body[data-scroll-locked] *::before,
-body[data-scroll-locked] *::after {
+   open. Override the actual drag sources, including the portal's pseudo-element
+   bands, not every piece of transcript text and its two pseudo-elements. Besides
+   restyling the whole window, no-drag rectangles on scrollers leak into chrome
+   (see HADESK-386 above). Use data-window-drag on new drag surfaces. A
+   selector on style or data-slot here invalidates every styled token or
+   slotted row in the transcript each time the body lock changes. */
+body[data-scroll-locked] .\[-webkit-app-region\:drag\],
+body[data-scroll-locked] [data-window-drag],
+body[data-scroll-locked] .hud-native-drag,
+body[data-scroll-locked] .portal-simple-panel-toggle-wrap,
+body[data-scroll-locked] .portal-session-tab-cluster,
+body[data-scroll-locked] .portal-sidebar-head,
+body[data-scroll-locked] [data-window-drag]::before,
+body[data-scroll-locked] [data-window-drag]::after,
+body[data-scroll-locked] [data-contrib-shell]::before,
+body[data-scroll-locked] .portal-global-nav::before,
+body[data-scroll-locked] [data-zone-page][data-window-top]::before,
+body[data-scroll-locked] [data-glass-raised]::before,
+body[data-scroll-locked] .portal-overview[data-top-drag]::before {
   -webkit-app-region: no-drag !important;
 }
 
@@ -2205,7 +2245,10 @@ body.guest-pointer-lock :is(webview, iframe) {
   visibility: hidden;
 }
 
-.fit-text > :not([aria-hidden]) {
+/* Wordmark renders the visible label first, then its hidden measuring twin.
+   An aria-hidden test on the parent of `*` makes modal accessibility changes
+   invalidate every descendant of the app root, including the transcript. */
+.fit-text > :first-child {
   flex-grow: 1;
   container-type: inline-size;
 
@@ -2213,7 +2256,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   --fit-available-space: var(--fit-captured-length);
 }
 
-.fit-text > :not([aria-hidden]) > * {
+.fit-text > :first-child > * {
   --fit-support-sentinel: inherit;
   --fit-captured-length: 100cqi;
   --fit-ratio: tan(atan2(var(--fit-available-space), var(--fit-available-space) - var(--fit-captured-length)));
@@ -2228,7 +2271,7 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 @container (inline-size > 0) {
-  .fit-text > :not([aria-hidden]) > * {
+  .fit-text > :first-child > * {
     white-space: nowrap;
   }
 }
@@ -2832,10 +2875,12 @@ button[data-slot='aui_msg-reactions'] svg {
 
 /* The composer republishes its height on the surface each time a draft wraps to a new line, and
    every element under the surface inherits these vars: Blink restyled the whole transcript per
-   write, 260-360 ms under a long live turn. No transcript row reads them (the clearance spacer,
-   the viewport and the jump button sit outside the rows), so each row pins them and the restyle
-   stops at the row. A row that needs one must read it from outside this rule. */
-[data-slot='aui_message-group'] {
+   write, 260-360 ms under a long live turn. The clearance spacer, viewport and jump button sit
+   outside the rows, dock and timeline. Stop inheritance at those boundaries so measuring the
+   dock doesn't restyle its own controls or every tick beside the transcript. */
+[data-slot='aui_message-group'],
+[data-slot='thread-timeline'],
+[data-slot='composer-dock'] {
   --composer-measured-height: initial;
   --composer-surface-measured-height: initial;
   --thread-last-message-clearance: initial;
@@ -4212,12 +4257,13 @@ html[data-hud-window] [data-slot='popover-content'] {
    interactive popper wrappers unless a modal layer has locked body pointer
    events, while leaving tooltips pass-through.
 
-   The lock is read on <body> itself and handed down as a custom property. Written as one selector
+   Limit the inherited lock to the browser portal hosts. On body the variable
+   invalidated every transcript when a media viewer opened or closed. Written as one selector
    (`body:not([style*=…]) > host > *`) its subject is `*`, and a style-attribute selector with a
    universal subject makes the engine restyle the whole subtree of ANY element whose inline style
    changes: a transcript scroll writes one per frame (the sticky prompt's clip), which restyled the
    entire reply under it every frame (96k elements against 37k over the same scroll). */
-body[style*='pointer-events: none'] {
+body[style*='pointer-events: none'] > [data-browser-portal-host] {
   --browser-popper-pointer-events: none;
 }
 
@@ -4264,6 +4310,14 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
    author `!important` rule beats the widget's inline non-important style. */
 [data-pane-hidden] * {
   visibility: inherit !important;
+}
+
+/* Skip the transcript, not the whole pane. The departing composer can still
+   hold the caret. Putting it under the same display lock as the transcript
+   makes Chromium pay for that tree again when the next editor takes focus.
+   Keep the viewport box, other pane geometry and normal focus routing intact. */
+[data-pane-hidden] [data-slot='aui_thread-viewport'] {
+  content-visibility: hidden;
 }
 
 /* ── Error card (Error System Overhaul · Figma "Error handling", node 222:7762) ──
