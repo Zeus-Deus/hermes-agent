@@ -309,9 +309,9 @@ Give sessions human-readable titles so you can find and resume them easily.
 
 ### Auto-Generated Titles
 
-Hermes automatically generates a short descriptive title (3–7 words) for each session after the first exchange. This runs in a background thread using a fast auxiliary model, so it adds no latency. You'll see auto-generated titles when browsing sessions with `hermes sessions list` or `hermes sessions browse`.
+Hermes uses your opening message to suggest a title that captures the topic and what you want to do or understand. The title model aims for 3–8 words and fewer than 40 characters. These are guidelines, not hard limits.
 
-Auto-titling only fires once per session and is skipped if you've already set a title manually.
+You may see a temporary title from the first line while the model works in the background. If you start with just a greeting, a later message can supply the topic. Automatic titles never replace a name you set manually. You can browse titles with `hermes sessions list` or `hermes sessions browse`.
 
 ### Setting a Title Manually
 
