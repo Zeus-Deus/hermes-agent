@@ -50,6 +50,7 @@ import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { startReplyToMessage } from '@/components/assistant-ui/thread/user-reply-header'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
 import { CronUndoOnReply } from '@/components/assistant-ui/tool/cron-undo'
+import { ToolHistoryWindow } from '@/components/assistant-ui/tool/tool-history-window'
 import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
@@ -376,8 +377,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             className="wrap-anywhere min-w-0 max-w-full overflow-hidden text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground"
             data-slot="aui_assistant-message-content"
           >
-            {/* Todos render in the composer status stack now, not inline. */}
-            {MESSAGE_PARTS}
+            <ToolHistoryWindow messageId={messageId}>{MESSAGE_PARTS}</ToolHistoryWindow>
             <StoppedNotice />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />
