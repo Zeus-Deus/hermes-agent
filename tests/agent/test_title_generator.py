@@ -130,6 +130,20 @@ class TestGenerateTitle:
         # No preview => an ordinary manual attachment ref is never read for titling.
         assert build_title_input("Summarize @file:notes.txt", None) == "Summarize @file:notes.txt"
 
+    def test_title_request_keeps_questions_short_and_separate_from_instructions(self, fake_llm):
+        """The sidebar budget belongs in the instructions, not a hard cut on model output."""
+        question = "Can guests edit shared notes without an account?"
+        opener = "Please check the docs and make a table. " + question
+        fake_llm.push_aux(Text(json.dumps({"title": question})))
+
+        assert generate_title(opener) == question
+        request, = fake_llm.aux_requests()
+        system, user = request["messages"]
+        assert system["role"] == "system"
+        assert "40 characters" in system["content"]
+        assert question not in system["content"]
+        assert user == {"role": "user", "content": opener}
+
     def test_title_language_reads_config(self, hermes_home):
         hermes_home.write_config({"auxiliary": {"title_generation": {"language": "  French "}}})
         assert _title_language() == "French"
