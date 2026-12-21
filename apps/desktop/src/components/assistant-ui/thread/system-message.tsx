@@ -1,6 +1,6 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, useCallback, useRef, useState } from 'react'
+import { type FC, useCallback, useContext, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -9,6 +9,7 @@ import { messageContentText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
+import { InTaskHistory, TaskHistory } from '@/components/assistant-ui/thread/task-history'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
@@ -218,11 +219,48 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
+function isActivityNotice(kind: unknown): kind is 'checkpoint' | 'notification' {
+  return kind === 'checkpoint' || kind === 'notification'
+}
+
+function ActivityNotice({ kind, text }: { kind: 'checkpoint' | 'notification'; text: string }) {
+  const { t } = useI18n()
+  const grouped = useContext(InTaskHistory)
+
+  if (kind === 'checkpoint') {
+    const checkpoint = (
+      <MessagePrimitive.Root
+        className="w-full min-w-0 self-start py-1"
+        data-role="system"
+        data-slot="aui_system-message-root"
+      >
+        <MessageTimelineTimestamp />
+        <pre className="whitespace-pre-wrap wrap-anywhere rounded-lg bg-muted/40 p-3 text-xs leading-relaxed">
+          {text}
+        </pre>
+      </MessagePrimitive.Root>
+    )
+
+    return grouped ? checkpoint : <TaskHistory count={1}>{checkpoint}</TaskHistory>
+  }
+
+  return (
+    <MessagePrimitive.Root
+      className="w-full min-w-0 self-start"
+      data-role="system"
+      data-slot="aui_system-message-root"
+    >
+      <BackgroundResult process report={text} text={t.statusStack.backgroundTask} />
+    </MessagePrimitive.Root>
+  )
+}
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
   const asyncResult = useAuiState(s => s.message.metadata.custom?.asyncResult)
-  const processResult = useAuiState(s => s.message.metadata.custom?.asyncResultKind === 'process')
+  const kind = useAuiState(s => s.message.metadata.custom?.asyncResultKind)
+  const processResult = kind === 'process'
   const pluginCard = useClaimedPluginCard()
   const scheduledReport = useAuiState(s => s.message.metadata.custom?.scheduledReport) as
     | ScheduledReportContent
@@ -246,6 +284,10 @@ const SystemMessageBody: FC = () => {
   // plugin's component; unclaimed, it falls through to the plain text row.
   if (pluginCard) {
     return <PluginCardRow card={pluginCard} />
+  }
+
+  if (isActivityNotice(kind)) {
+    return <ActivityNotice kind={kind} text={text} />
   }
 
   if (processResult || (typeof asyncResult === 'string' && asyncResult)) {

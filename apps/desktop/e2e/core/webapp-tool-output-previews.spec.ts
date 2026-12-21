@@ -48,10 +48,12 @@ with open_persistence(profile_scope(home=home)) as db:
         {"role": "assistant", "content": "", "tool_calls": [
             {"id": "call-term-1", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "pytest -q"})}},
             {"id": "call-read-1", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": "src/demo.py"})}},
+            {"id": "call-list", "type": "function", "function": {"name": "terminal", "arguments": json.dumps({"command": "ls src"})}},
             {"id": "call-patch-1", "type": "function", "function": {"name": "patch", "arguments": json.dumps({"path": "src/demo.py"})}},
         ]},
         {"role": "tool", "content": term_body, "tool_call_id": "call-term-1", "tool_name": "terminal"},
         {"role": "tool", "content": read_body, "tool_call_id": "call-read-1", "tool_name": "read_file"},
+        {"role": "tool", "content": json.dumps({"output": "demo.py", "exit_code": 0}), "tool_call_id": "call-list", "tool_name": "terminal"},
         {"role": "tool", "content": patch_body, "tool_call_id": "call-patch-1", "tool_name": "patch"},
         {"role": "assistant", "content": "All checks passed and src/demo.py is patched."},
     ]])
@@ -126,23 +128,13 @@ test('Webapp loads 2 KB previews on initial transcript open, keeps patch diffs w
       expect(patchMsg?.content_truncated).toBeUndefined()
       expect(String(patchMsg?.content ?? '')).toContain(PATCH_DIFF_TAIL)
 
-      // A settled turn folds its calls into one "Worked for" line (532a8133ae01); open it to reach them.
-      const workFold = page.locator('[data-slot="aui_turn-work-summary"] [aria-expanded]').first()
-      await expect(workFold).toHaveAttribute('aria-expanded', 'false')
-      await workFold.click()
-      await expect(workFold).toHaveAttribute('aria-expanded', 'true')
-
-      // Structured patch diff card stayed whole and painted without truncation.
+      // The file diff stays visible even when the adjacent commands are folded.
+      const runToggle = page.locator('[data-tool-summary] button').first()
+      await expect(runToggle).toHaveAttribute('aria-expanded', 'false')
       await expect(page.getByText(new RegExp(PATCH_DIFF_TAIL))).toBeVisible({ timeout: 15_000 })
-
-      // Expand the generic tool activity run, then open the `Ran pytest -q` drawer.
-      const runToggle = page.locator('[data-slot="tool-run-summary"] button, [data-slot="disclosure-row-toggle"]').first()
+      await runToggle.click()
+      await expect(runToggle).toHaveAttribute('aria-expanded', 'true')
       const terminalToggle = page.locator('[data-slot="disclosure-row-toggle"]').filter({ hasText: 'pytest -q' }).first()
-
-      if (!(await terminalToggle.isVisible().catch(() => false))) {
-        await runToggle.click()
-      }
-
       await expect(terminalToggle).toBeVisible({ timeout: 15_000 })
       await terminalToggle.click()
 

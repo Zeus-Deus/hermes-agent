@@ -17,8 +17,8 @@ const LINES = {
   toolCommand: { at: 11.2, scope: "[data-slot='aui_thread-content']", text: '$ tail build.log' },
   exitBadge: { at: 9.6, scope: "[data-slot='aui_thread-content']", text: 'exit 1' },
   toolCount: { at: 10, scope: "[data-tool-count='1']", text: '3 results' },
-  toolDuration: { at: 10, scope: "[data-tool-count='1']", text: '2.0s' },
-  liveRowCount: { at: 10, scope: "[data-tool-count='2']", text: '4 results' },
+  toolDuration: { at: 10, scope: "[data-tool-row]:has-text('3 results')", text: '2.0s' },
+  liveRowCount: { at: 10, scope: "[data-tool-row]", text: '4 results' },
   usageGauge: { at: 10.4, scope: "[data-slot='aui_system-message-root']", text: /Today {2}\[\|\|/ },
   roomAuthor: { at: 12, scope: "[data-room-message='user']", text: 'Teknium' },
   roomNotice: { at: 12, scope: '[data-room-notice]', text: 'scout failed' },
@@ -70,8 +70,8 @@ test.beforeAll(async () => {
   browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
   page = await browser.newPage({ viewport: { width: 1280, height: 1200 }, reducedMotion: 'reduce' })
   await page.goto(`${server.resolvedUrls!.local[0]}${ROUTE.slice(1)}`)
-  // The settled turn's edit, command and search sit in its "Worked for" fold (532a8133ae01).
-  await page.locator("[data-slot='aui_turn-work-summary'] button[aria-expanded='false']").click()
+  // The edit is available for review without opening routine work.
+  await expect(page.locator('[data-file-edit]')).toBeVisible()
   // A terminal row opens on demand; its command and exit badge paint only then.
   await page.locator("[data-slot='aui_thread-content'] button[aria-expanded='false']", { hasText: 'tail build.log' }).click()
 

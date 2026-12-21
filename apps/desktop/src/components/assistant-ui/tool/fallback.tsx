@@ -72,12 +72,14 @@ import {
   buildToolView,
   clampForDisplay,
   cleanVisibleText,
+  completedSuccessfully,
   CONNECTION_CARD_KEY,
   countDiffLineStats,
   inlineDiffFromResult,
   isCardTool,
   isFileEditTool,
   isPreviewableTarget,
+  isSilentTool,
   looksRedundant,
   type SearchResultRow,
   selectMessageRunning,
@@ -1068,6 +1070,10 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
 
 export type RunItem = { end: number; kind: 'run'; start: number } | { index: number; kind: 'card' }
 
+// Still a row, not a card: preserve its approval, drawer and focus lifecycle
+// as a pending call completes or the next operation arrives.
+const SINGLE_STEP = '\u0001'
+
 /**
  * Split a range of parts into cards and the runs of activity between them.
  *
@@ -1082,6 +1088,13 @@ export function splitRunItems(toolNames: readonly string[]): RunItem[] {
   let run: null | Extract<RunItem, { kind: 'run' }> = null
 
   toolNames.forEach((name, index) => {
+    if (name === SINGLE_STEP) {
+      run = null
+      items.push({ end: index, kind: 'run', start: index })
+
+      return
+    }
+
     if (!name || isCardTool(name)) {
       run = null
       items.push({ index, kind: 'card' })
@@ -1137,6 +1150,7 @@ function ToolRunHeader({
   userDevice: boolean
 }) {
   const portal = usePortalShell()
+  const recordView = useContext(ToolRecordViewContext)
 
   if (portal) {
     return (
@@ -1167,7 +1181,7 @@ function ToolRunHeader({
             <DrawerSummary instant={instant} text={summary} />
           </FadeText>
           {userDevice && <UserDeviceMark />}
-          <span className="tool-summary-count">{count} steps</span>
+          {recordView && <span className="tool-summary-count">{count} steps</span>}
           <span className="tool-summary-duration">
             <TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />
           </span>
@@ -1282,7 +1296,7 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
             undefined
           ),
           count: tools.length,
-          approvalActivity: tools.length > 0 && tools.every(isApprovalActivity),
+          approvalActivity: timelineTools.length > 0 && timelineTools.every(isApprovalActivity),
           entryIds: tools.map(tool => toolEntryDisclosureId(state.message.id, tool)),
           key: `${state.message.id}:${tools[0]?.toolCallId ?? ''}`,
           live,
@@ -1343,10 +1357,9 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds), [entryIds]))
   const enterRef = useEnterAnimation(messageRunning, `tool-run:${key}`)
   const representedByApproval = !recordView && approval && currentTurn && approvalActivity
-  // A chat's work log is one row per call, live and settled; the finished turn
-  // folds as a whole (`thread/turn-work-fold.tsx`). Only a record outside a chat
-  // still sums a run into one line.
-  const summarized = recordView
+  const portal = usePortalShell()
+  // A pair of rows costs about as much space as a disclosure. Keep it inline.
+  const summarized = recordView || (portal && count >= 3 && !live)
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
   const reduced = useReducedMotion()
@@ -1412,6 +1425,7 @@ function ToolRunFrame({
 }>) {
   const instant = useDrawerMotionInstant()
   const toggleRef = useRef<HTMLButtonElement>(null)
+  const recordView = useContext(ToolRecordViewContext)
 
   return (
     <motion.div
@@ -1444,11 +1458,40 @@ function ToolRunFrame({
         />
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
-        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
-          {children}
-        </div>
+        <ToolSteps paged={summarized && !recordView}>{children}</ToolSteps>
       </ToolDrawerBody>
     </motion.div>
+  )
+}
+
+// Keep opening a long run cheap. Grow from a fixed first row, not a moving
+// tail: a new completion must not evict the result the reader is inspecting.
+function ToolSteps({ children, paged }: PropsWithChildren<{ paged: boolean }>) {
+  const { t } = useI18n()
+  const rows = Children.toArray(children)
+  const [start, setStart] = useState(() => (paged ? Math.max(0, rows.length - 12) : 0))
+  const first = paged ? Math.min(start, Math.max(0, rows.length - 12)) : 0
+
+  return (
+    <div
+      className={cn(
+        'grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)',
+        paged && 'max-h-[42vh] overflow-y-auto'
+      )}
+      data-tool-steps=""
+    >
+      {first > 0 && (
+        <button
+          className="mx-3 my-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-(--portal-text-secondary) hover:text-(--portal-text-primary)"
+          onClick={() => setStart(Math.max(0, first - 24))}
+          type="button"
+        >
+          <Codicon name="chevron-up" size="0.875rem" />
+          {t.sidebar.loadCount(Math.min(first, 24))}
+        </button>
+      )}
+      {rows.slice(first)}
+    </div>
   )
 }
 
@@ -1480,6 +1523,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 }) => {
   const showToolActivity = useStore($showToolActivity)
   const recordView = useContext(ToolRecordViewContext)
+  const groupActivity = usePortalShell() && showToolActivity && !recordView
 
   // Joined rather than returned as an array: assistant-ui compares selector
   // results with `Object.is` and re-runs them on every store update, so a
@@ -1487,7 +1531,25 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const toolNameKey = useAuiState(state =>
     state.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .map(part => (part.type === 'tool-call' ? toolGroupKey(part.toolName, part.args) : ''))
+      .map((part, offset) => {
+        if (part.type !== 'tool-call') {
+          return ''
+        }
+        const key = toolGroupKey(part.toolName, part.args)
+        if (!groupActivity || isCardTool(key)) {
+          return key
+        }
+        // Never paint a success summary over a pending operation, warning or
+        // failure. The most recent live call stays visible between results.
+        if (selectMessageRunning(state) && startIndex + offset === state.message.parts.length - 1) {
+          return SINGLE_STEP
+        }
+        if (isSilentTool(key) || !completedSuccessfully(part)) {
+          return SINGLE_STEP
+        }
+
+        return key
+      })
       .join('\u0000')
   )
 

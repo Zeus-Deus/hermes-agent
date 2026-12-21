@@ -247,7 +247,51 @@ function transcriptContent(
     return null
   }
 
-  return role === 'user' && LEGACY_HEARTBEAT_ROW_RE.test(content.trim()) ? null : content
+  return role === 'user' && !displayKind && LEGACY_HEARTBEAT_ROW_RE.test(content.trim()) ? null : content
+}
+
+// Some runtimes persisted a compression checkpoint as a plain user row.
+// Match only the complete standalone envelope emitted by TodoStore. Mixed
+// text, quoted examples and prompts with submission metadata stay intact.
+function activityKind(message: SessionMessage): ChatMessage['asyncResultKind'] {
+  if (message.role !== 'user') {
+    return undefined
+  }
+  if (message.display_kind === 'internal_notification') {
+    return 'notification'
+  }
+  if (message.display_kind || message.display_metadata || message.display_content !== undefined) {
+    return undefined
+  }
+
+  const body = message.content ?? message.text
+  if (
+    typeof body !== 'string' ||
+    !body.startsWith('[Your active task list was preserved across context compression]')
+  ) {
+    return undefined
+  }
+
+  const lines = body.trimEnd().split(/\r?\n/)
+  if (
+    lines.shift() !== '[Your active task list was preserved across context compression]' ||
+    lines.pop() !== '[End of preserved task list]' ||
+    !lines.length
+  ) {
+    return undefined
+  }
+
+  const markers: Record<string, string> = { pending: ' ', in_progress: '>', completed: 'x', cancelled: '~' }
+  let active = false
+  for (const line of lines) {
+    const match = /^ *- \[([ >x~])\] \S+\. .+ \((\w+)\)$/.exec(line)
+    if (!match || markers[match[2]] !== match[1]) {
+      return undefined
+    }
+    active ||= match[2] === 'pending' || match[2] === 'in_progress'
+  }
+
+  return active ? 'checkpoint' : undefined
 }
 
 /**
@@ -500,6 +544,24 @@ function messageReactions(metadata: SessionMessage['display_metadata']): Message
   return reactions.filter(
     (r): r is MessageReaction => Boolean(r) && typeof r === 'object' && typeof (r as MessageReaction).emoji === 'string'
   )
+}
+
+function activityFields(
+  message: SessionMessage,
+  content: unknown,
+  activity: ChatMessage['asyncResultKind']
+): Pick<ChatMessage, 'asyncResult' | 'asyncResultKind'> {
+  if (activity) {
+    return { asyncResultKind: activity }
+  }
+  if (message.display_kind !== 'async_delegation_complete' && message.display_kind !== 'process_complete') {
+    return {}
+  }
+
+  return {
+    asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)),
+    ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {})
+  }
 }
 
 // Only parse producer-owned boundaries, never render the model's task preamble.
@@ -826,7 +888,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timelineDisplayContent(message, displayContentForMessage(message.role, content))
     )
 
-    const displayRole = isMachineNotice(message.display_kind) ? 'system' : message.role
+    const activity = activityKind(message)
+    const displayRole = activity || isMachineNotice(message.display_kind) ? 'system' : message.role
 
     // Persisted user turns carry `@image:<path>` directive lines inline in
     // the text (see tui_gateway/server.py's persist-time rewrite). The
@@ -975,10 +1038,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
-      ...(message.display_kind === 'async_delegation_complete' || message.display_kind === 'process_complete'
-        ? { asyncResult: asyncResultBody(displayContentForMessage(message.role, message.content || content)) }
-        : {}),
-      ...(message.display_kind === 'process_complete' ? { asyncResultKind: 'process' as const } : {}),
+      ...activityFields(message, content, activity),
       ...scheduledReportField(message),
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
