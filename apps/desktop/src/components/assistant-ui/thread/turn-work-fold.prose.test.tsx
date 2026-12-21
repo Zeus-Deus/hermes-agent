@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, waitFor, within } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { clearSessionSubagents, upsertSubagent } from '@/store/subagents'
 import { $toolDisclosureStates, setToolViewMode } from '@/store/tool-view'
 
@@ -41,6 +42,7 @@ function settled(id: string, content: unknown[]): ThreadMessage {
 const summary = (container: HTMLElement) => container.querySelector<HTMLElement>('[data-slot="aui_turn-work-summary"]')
 
 beforeEach(() => {
+  $shellChoice.set(false) // Classic's turn-level disclosure
   $activeSessionId.set('sess-prose-fold')
   $toolDisclosureStates.set({})
   setToolViewMode('product')
@@ -48,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   clearSessionSubagents('sess-prose-fold')
   $activeSessionId.set(null)
 })

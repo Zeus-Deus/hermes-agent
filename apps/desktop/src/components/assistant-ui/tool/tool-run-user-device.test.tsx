@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { clearAllPrompts } from '@/store/prompts'
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
 import { $toolDisclosureStates } from '@/store/tool-view'
 
@@ -72,10 +73,27 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   $activeSessionId.set(null)
 })
 
-describe('a folded turn that acted on the user computer', () => {
+it('keeps the user computer badge on a Portal run while its rows are closed', async () => {
+  $shellChoice.set(true)
+  const message = hostnameRun(true)
+  const { container } = renderRun({
+    ...message,
+    content: [...message.content, { ...message.content[0], toolCallId: 't3' }]
+  } as ThreadMessage)
+
+  const badge = await screen.findByText('Your computer')
+  expect(badge.closest('[data-tool-summary]')).not.toBeNull()
+  expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
+})
+
+describe('a folded Classic turn that acted on the user computer', () => {
+  beforeEach(() => {
+    $shellChoice.set(false)
+  })
   it('shows the "Your computer" badge on its folded line, not only inside the hidden rows', async () => {
     const { container } = renderRun(hostnameRun(true))
 

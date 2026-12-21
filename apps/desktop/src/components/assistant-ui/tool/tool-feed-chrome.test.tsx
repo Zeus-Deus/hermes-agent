@@ -10,6 +10,7 @@ import { toRuntimeMessage } from '@/lib/chat-runtime'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { setShowToolActivityFromConfig } from '@/store/tool-activity'
 import { $toolDisclosureStates } from '@/store/tool-view'
 
@@ -120,6 +121,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   clearAllPrompts()
   $activeSessionId.set(null)
   setShowReasoningFromConfig(true)
@@ -141,7 +143,8 @@ describe('tool feed visibility policy', () => {
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(1)
   })
 
-  it('keeps the execution flow while reasoning stays hidden', async () => {
+  it.each([false, true])('keeps the execution flow while reasoning stays hidden (portal: %s)', async portal => {
+    $shellChoice.set(portal)
     // Regression for #121524: hiding reasoning hid every tool row. A missing
     // display.tool_progress means on, whatever show_reasoning says.
     setShowReasoningFromConfig(false)
@@ -149,16 +152,20 @@ describe('tool feed visibility policy', () => {
     const { container } = render(<Harness />)
 
     expect(await screen.findByText('final answer only')).toBeTruthy()
-    // The finished turn's work log is the visible flow here, folded into one line.
-    fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
+    if (!portal) {
+      fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
+    }
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3)
     expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).toBeNull()
   })
 
-  it('still shows tool chrome when reasoning blocks are on', async () => {
+  it.each([false, true])('still shows tool chrome when reasoning blocks are on (portal: %s)', async portal => {
+    $shellChoice.set(portal)
     const { container } = render(<Harness />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
+    if (!portal) {
+      fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
+    }
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3)
     expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).not.toBeNull()
   })

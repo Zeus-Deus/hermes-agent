@@ -251,6 +251,49 @@ function transcriptContent(
   return role === 'user' && LEGACY_HEARTBEAT_ROW_RE.test(content.trim()) ? null : content
 }
 
+// Some runtimes persisted a compression checkpoint as a plain user row.
+// Match only the complete standalone envelope emitted by TodoStore. Mixed
+// text, quoted examples and prompts with submission metadata stay intact.
+function isTaskCheckpoint(message: SessionMessage): boolean {
+  if (
+    message.role !== 'user' ||
+    message.display_kind ||
+    message.display_metadata ||
+    message.display_content !== undefined
+  ) {
+    return false
+  }
+
+  const body = message.content ?? message.text
+  if (
+    typeof body !== 'string' ||
+    !body.startsWith('[Your active task list was preserved across context compression]')
+  ) {
+    return false
+  }
+
+  const lines = body.trimEnd().split(/\r?\n/)
+  if (
+    lines.shift() !== '[Your active task list was preserved across context compression]' ||
+    lines.pop() !== '[End of preserved task list]' ||
+    !lines.length
+  ) {
+    return false
+  }
+
+  const markers: Record<string, string> = { pending: ' ', in_progress: '>', completed: 'x', cancelled: '~' }
+  let active = false
+  for (const line of lines) {
+    const match = /^ *- \[([ >x~])\] \S+\. .+ \((\w+)\)$/.exec(line)
+    if (!match || markers[match[2]] !== match[1]) {
+      return false
+    }
+    active ||= match[2] === 'pending' || match[2] === 'in_progress'
+  }
+
+  return active
+}
+
 /**
  * Backend-authored transcript notices. The gateway persists these itself and no
  * view "sent" them, so they render as system rows.
@@ -858,7 +901,8 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       timelineDisplayContent(message, displayContentForMessage(message.role, content))
     )
 
-    const displayRole = isNoticeRow(message) ? 'system' : message.role
+    const checkpoint = isTaskCheckpoint(message)
+    const displayRole = checkpoint || isNoticeRow(message) ? 'system' : message.role
 
     // Persisted user turns carry `@image:<path>` directive lines inline in
     // the text (see tui_gateway/server.py's persist-time rewrite). The
@@ -1007,7 +1051,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       role: displayRole,
       parts,
       ...(message.role === 'assistant' && durableComplete !== undefined ? { durableComplete } : {}),
-      ...asyncResultField(message, content),
+      ...(checkpoint ? { asyncResultKind: 'checkpoint' as const } : asyncResultField(message, content)),
       ...legacyNoticeField(message, content),
       ...scheduledReportField(message),
       ...pluginCardField(message),

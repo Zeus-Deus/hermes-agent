@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
 import { $toolDisclosureStates, setHideCodeDiffs, setToolViewMode } from '@/store/tool-view'
 
@@ -102,6 +103,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   $activeSessionId.set(null)
   clearDismissedToolRows()
   globalThis.document.documentElement.removeAttribute('data-renderer-animations-paused')
@@ -120,6 +122,7 @@ describe('auto-retract on the next step', () => {
   })
 
   it('folds a settled turn behind one closed line with no rows mounted', async () => {
+    $shellChoice.set(false) // Classic's turn-level disclosure
     const { container } = render(<Harness message={groupMessage('assistant-drawer-settled', 'complete')} />)
 
     await waitFor(() => expect(workToggle(container)).not.toBeNull())
@@ -185,7 +188,8 @@ describe('auto-retract on the next step', () => {
     await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
   })
 
-  it('retracts a row the user opened when the turn settles', async () => {
+  it.each([false, true])('retracts a row the user opened when the turn settles (portal: %s)', async portal => {
+    $shellChoice.set(portal)
     const { container, rerender } = render(<Harness message={singleRowMessage()} />)
 
     await waitFor(() => expect(rowToggle(container)).not.toBeNull())
@@ -195,9 +199,10 @@ describe('auto-retract on the next step', () => {
 
     rerender(<Harness message={singleRowMessage('assistant-drawer-row', 'complete')} />)
 
-    // The settled turn folds; opened again, the row it holds is closed.
-    await waitFor(() => expect(workToggle(container)).not.toBeNull())
-    fireEvent.click(workToggle(container)!)
+    if (!portal) {
+      await waitFor(() => expect(workToggle(container)).not.toBeNull())
+      fireEvent.click(workToggle(container)!)
+    }
     await waitFor(() => expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false'))
     await waitFor(() => expect(rowDrawer(container)).toBeNull(), { timeout: 2000 })
   })
@@ -256,8 +261,9 @@ describe('auto-retract on the next step', () => {
 })
 
 describe('history restores collapsed', () => {
-  it('drops a disclosure persisted open before the row mounted', async () => {
-    const message = singleRowMessage('assistant-history-row', 'complete')
+  it.each([false, true])('drops a disclosure persisted open before the row mounted (portal: %s)', async portal => {
+    $shellChoice.set(portal)
+    const message = singleRowMessage(`assistant-history-row-${portal}`, 'complete')
     const id = toolEntryDisclosureId(message.id, {
       toolCallId: 'term-row',
       toolName: 'terminal',
@@ -268,8 +274,10 @@ describe('history restores collapsed', () => {
 
     const { container } = render(<Harness message={message} />)
 
-    await waitFor(() => expect(workToggle(container)).not.toBeNull())
-    fireEvent.click(workToggle(container)!)
+    if (!portal) {
+      await waitFor(() => expect(workToggle(container)).not.toBeNull())
+      fireEvent.click(workToggle(container)!)
+    }
     await waitFor(() => expect(rowToggle(container)).not.toBeNull())
     expect(rowToggle(container)?.getAttribute('aria-expanded')).toBe('false')
     expect($toolDisclosureStates.get()[id]).toBe(false)

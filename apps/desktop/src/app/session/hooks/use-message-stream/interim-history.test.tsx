@@ -6,6 +6,7 @@ import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '@/
 import { Thread } from '@/components/assistant-ui/thread'
 import { chatMessageText, toChatMessages } from '@/lib/chat-messages'
 import { coalesceToolOnlyAssistants, createToolMergeCache, toRuntimeMessage } from '@/lib/chat-runtime'
+import { $shellChoice } from '@/store/shell-variant'
 import type { SessionMessage } from '@/types/hermes'
 
 import { renderMessageStream } from './test-harness'
@@ -14,10 +15,12 @@ const SID = 'interim-preservation'
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.unstubAllGlobals()
 })
 
 it('keeps an explanation before a sign-in call visible when work folds, live and on reload', async () => {
+  $shellChoice.set(false) // Classic's turn-level disclosure
   stubThreadEnvironment()
   stubThreadViewportSize()
   const stream = renderMessageStream(SID)

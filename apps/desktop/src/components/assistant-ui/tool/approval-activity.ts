@@ -1,8 +1,10 @@
-import type { ToolCallLike } from './run-summary'
+import { completedSuccessfully, type ToolPart } from './fallback-model'
 
-/** These calls render as activity, not file diffs or other deliverable cards. */
-export const isApprovalActivity = (tool: ToolCallLike): boolean =>
-  tool.toolName === 'terminal' || tool.toolName === 'execute_code'
+/** An approval can stand in for the pending command and successful activity,
+ * never for an earlier failure. The bubble and its child runs must agree. */
+export const isApprovalActivity = (tool: ToolPart): boolean =>
+  (tool.toolName === 'terminal' || tool.toolName === 'execute_code') &&
+  ((tool.result === undefined && tool.completedAt === undefined && !tool.isError) || completedSuccessfully(tool))
 
 export function isCurrentTurnMessage(messages: readonly { id: string; role: string }[], messageId: string): boolean {
   for (let index = messages.length - 1; index >= 0; index--) {

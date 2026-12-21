@@ -1,6 +1,6 @@
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, useCallback, useRef, useState } from 'react'
+import { type FC, useCallback, useContext, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { failedTurnRetryAllowed } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -9,6 +9,7 @@ import { messageContentText } from '@/components/assistant-ui/thread/content'
 import { PluginCardRow, useClaimedPluginCard } from '@/components/assistant-ui/thread/plugin-card'
 import { ReviewNote } from '@/components/assistant-ui/thread/review-note'
 import { ScheduledReport } from '@/components/assistant-ui/thread/scheduled-report'
+import { InTaskHistory, TaskHistory } from '@/components/assistant-ui/thread/task-history'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { UserMessageText } from '@/components/assistant-ui/thread/user-message-text'
@@ -220,6 +221,26 @@ const FailedTurnRetryNotice: FC<{
   )
 }
 
+/** A task list saved at a context compression: its original text, behind the Checkpoints line. */
+function CheckpointNotice({ text }: { text: string }) {
+  const grouped = useContext(InTaskHistory)
+
+  const checkpoint = (
+    <MessagePrimitive.Root
+      className="w-full min-w-0 self-start py-1"
+      data-role="system"
+      data-slot="aui_system-message-root"
+    >
+      <MessageTimelineTimestamp />
+      <pre className="whitespace-pre-wrap wrap-anywhere rounded-lg bg-muted/40 p-3 text-xs leading-relaxed">
+        {text}
+      </pre>
+    </MessagePrimitive.Root>
+  )
+
+  return grouped ? checkpoint : <TaskHistory count={1}>{checkpoint}</TaskHistory>
+}
+
 const SystemMessageBody: FC = () => {
   const { t } = useI18n()
   const text = useAuiState(s => messageContentText(s.message.content))
@@ -249,6 +270,10 @@ const SystemMessageBody: FC = () => {
   // plugin's component; unclaimed, it falls through to the plain text row.
   if (pluginCard) {
     return <PluginCardRow card={pluginCard} />
+  }
+
+  if (resultKind === 'checkpoint') {
+    return <CheckpointNotice text={text} />
   }
 
   if (processResult || (typeof asyncResult === 'string' && asyncResult)) {

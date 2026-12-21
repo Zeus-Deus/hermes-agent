@@ -1,10 +1,12 @@
+import { storedRowId } from '@/lib/chat-messages/stored-ids'
 import { isMissingRestEndpoint, isUnroutedRestPath } from '@/lib/gateway-rpc'
 import { maybeBackfillLegacySessionOwners } from '@/lib/legacy-session-owner-backfill'
 import { stampRowsWithOwningConnection } from '@/lib/session-owner-stamp'
 import {
   pageHonorsLatestOrder,
   recordTranscriptTail,
-  type TranscriptTailCaptureSink
+  type TranscriptTailCaptureSink,
+  transcriptTailState
 } from '@/store/transcript-tail'
 import type {
   PaginatedSessions,
@@ -784,6 +786,125 @@ export const TOOL_OUTPUT_PREVIEW_CHARS = 2048
  */
 export const LATEST_SESSION_MESSAGES_LIMIT = 120
 
+// A long tool run can push the entire prompt and every public progress update
+// out of the first page. Its closing answer alone doesn't explain the run.
+function hasOpeningContext(messages: SessionMessage[], newest: boolean): boolean {
+  const lastTool = messages.findLastIndex(
+    row => row.role === 'tool' || (Array.isArray(row.tool_calls) && row.tool_calls.length)
+  )
+  let answers = 0
+
+  return messages.some((row, index) => {
+    if (row.display_kind && row.display_kind !== 'steer') {
+      return false
+    }
+
+    const body = row.display_content !== undefined ? row.display_content : row.content || row.text
+    const text = typeof body === 'string' ? body.trim() : ''
+
+    if (row.role === 'user') {
+      return (
+        Boolean(text) &&
+        !/^\[(?:Background process \S+ heartbeat #\d+ |Your active task list was preserved across context compression\])/.test(
+          text
+        )
+      )
+    }
+
+    if (row.role !== 'assistant') {
+      return false
+    }
+
+    if (
+      Array.isArray(row.display_commentary) &&
+      row.display_commentary.some(part => typeof part === 'string' && part.trim())
+    ) {
+      return true
+    }
+
+    if (!text || text === '[SILENT]') {
+      return false
+    }
+
+    answers++
+
+    return !newest || index === 0 || index <= lastTool || answers > 1
+  })
+}
+
+function validCursorPage({ messages, pagination }: SessionMessagesResponse): boolean {
+  return Boolean(
+    Array.isArray(messages) &&
+    messages.every(row => row && Number.isSafeInteger(storedRowId(row))) &&
+    pagination?.order === 'latest' &&
+    pagination.offset === 0 &&
+    pagination.returned === messages.length &&
+    messages.length > 0 &&
+    messages.length <= pagination.limit &&
+    pagination.limit <= LATEST_SESSION_MESSAGES_LIMIT &&
+    (pagination.has_more === true
+      ? typeof pagination.next_cursor === 'string' && pagination.next_cursor.trim()
+      : pagination.has_more === false && pagination.next_cursor === null)
+  )
+}
+
+async function extendOpeningPage(
+  page: SessionMessagesResponse,
+  profile: ProfileScope,
+  current: () => boolean
+): Promise<SessionMessagesResponse> {
+  const seen = new Set<string>()
+  let tail = page
+
+  // Keep the entire open within four ordinary pages. Never advance past a
+  // partial or overlapping response: Show earlier can retry that exact cursor.
+  while (seen.size < 3 && current()) {
+    const cursor = tail.pagination?.next_cursor
+
+    if (!cursor) {
+      break
+    }
+
+    seen.add(cursor)
+    const older = await getOlderSessionMessages(
+      page.session_id,
+      profile,
+      0,
+      LATEST_SESSION_MESSAGES_LIMIT,
+      cursor
+    ).catch(() => null)
+
+    if (
+      !older ||
+      older.session_id !== page.session_id ||
+      older.profile !== page.profile ||
+      !validCursorPage(older) ||
+      (older.pagination?.next_cursor && seen.has(older.pagination.next_cursor))
+    ) {
+      break
+    }
+
+    const messages = [...older.messages, ...tail.messages]
+    const ids = new Set(messages.map(storedRowId))
+
+    if (ids.size !== messages.length) {
+      break
+    }
+
+    tail = {
+      ...page,
+      messages,
+      pagination: { ...older.pagination!, limit: messages.length, returned: messages.length }
+    }
+
+    if (hasOpeningContext(older.messages, false)) {
+      break
+    }
+  }
+
+  return tail
+}
+
 // ── Click-time / resume coalescing (HADESK-427) ─────────────────────────────
 // A session switch fires the click-time prefetch, the provisional paint path,
 // and the resume prefetch within the same tick. They all ask for the same
@@ -856,7 +977,8 @@ export function getLatestSessionMessages(
   // (ambient, profile string, or explicit pin). Otherwise refreshes create
   // duplicate tail entries and "Show earlier" cannot resolve the loaded tail.
   // Capture before awaiting: the active gateway may change during the read.
-  const route = { ...connectionScoped(), ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) }
+  const readRoute = () => ({ ...connectionScoped(), ...sessionScoped(profile), ...sessionReadOwnerPin(id, profile) })
+  const route = readRoute()
   // Only the lookup key is normalized — backfill replays `route` verbatim.
   const ambientConnectionId = route.connectionId || ambientOwnerConnectionId()
   const ambientProfile = getApiRequestProfile() || 'default'
@@ -927,7 +1049,7 @@ export function getLatestSessionMessages(
   // includeCompacted: durable display history must include rows preserved by
   // in-place compaction (active=0, compacted=1); without them the transcript
   // silently ends at the compaction boundary and earlier turns are unreachable.
-  const request = getSessionMessages(
+  const request: Promise<SessionMessagesResponse> = getSessionMessages(
     id,
     profile,
     {
@@ -950,8 +1072,43 @@ export function getLatestSessionMessages(
       ? page
       : await completeTranscriptForOrderlessBackend(id, profile, page, requestOptions)
 
-    // Record the tail (and arm "Show earlier") under both the requested and
-    // resolved id; callers hold either. A cached adoption re-records too.
+    // Only click/resume handoffs read beyond the newest page. A refresh or
+    // gateway reset during the optional read owns its own paging boundary.
+    if (
+      prefetchKey &&
+      !options.passive &&
+      page.session_id === id &&
+      page.profile === effectiveProfile &&
+      page.pagination?.has_more &&
+      validCursorPage(page) &&
+      !hasOpeningContext(page.messages, true)
+    ) {
+      const owner = { connectionId: ambientConnectionId, profile: effectiveProfile }
+      const boundary = transcriptTailState(id, owner)
+      const current = (): boolean => {
+        const now = readRoute()
+
+        return (
+          latestMessagesPrefetch.get(prefetchKey)?.promise === request &&
+          now.connectionId === route.connectionId &&
+          now.profile === route.profile &&
+          (now.connectionId || ambientOwnerConnectionId()) === ambientConnectionId &&
+          (now.profile || getApiRequestProfile() || 'default') === effectiveProfile &&
+          transcriptTailState(id, owner) === boundary
+        )
+      }
+
+      const extended = await extendOpeningPage(page, profile, current)
+
+      if (!current()) {
+        entry.handoff = false
+
+        return page
+      }
+
+      return recordResolvedPage(extended)
+    }
+
     return recordResolvedPage(authoritativePage)
   })
 

@@ -80,8 +80,9 @@ export type ChatMessage = {
   scheduledReport?: ScheduledReportContent
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
-  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`). */
-  asyncResultKind?: 'log' | 'process'
+  /** How the result renders: verbatim, as a process (`process`, with the terminal glyph) or not (`log`).
+   *  `checkpoint` is no result: a task list saved at a context compression. */
+  asyncResultKind?: 'checkpoint' | 'log' | 'process'
   /** A process notice stored as a plain user row before producers declared presentation. */
   legacyProcessNotice?: true
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $reasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
@@ -16,6 +17,7 @@ stubThreadViewportSize()
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.restoreAllMocks()
 })
 
@@ -338,6 +340,7 @@ describe('transcript row identity', () => {
   })
 
   it('keeps completed work folded across a page boundary and honors an open log when its prompt arrives', async () => {
+    $shellChoice.set(false) // Classic's turn-level disclosure
     const messages = steeredTurn('stored', 'page-boundary')
     const { container, rerender } = render(<Harness messages={messages.slice(1)} />)
 
@@ -444,6 +447,7 @@ describe('transcript row identity', () => {
   })
 
   it('keeps a "Worked for" fold the reader opened open when the newest page re-reads the turn', async () => {
+    $shellChoice.set(false) // Classic's turn-level disclosure
     // The re-read replaces every live bubble. The fold had keyed on the
     // response's first bubble, which no stored row stands for, and snapped shut.
     const settle = async () =>
@@ -471,6 +475,7 @@ describe('transcript row identity', () => {
   })
 
   it('keeps a "Worked for" fold the reader opened open when the stored chat\'s runtime attaches', async () => {
+    $shellChoice.set(false)
     const settle = async () =>
       act(async () => {
         await new Promise<void>(resolve => window.setTimeout(resolve, 0))
