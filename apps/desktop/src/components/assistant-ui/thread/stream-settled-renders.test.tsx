@@ -19,6 +19,7 @@ import type * as messageReactionsModule from '@/components/assistant-ui/thread/u
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
 import { useIncrementalExternalStoreRuntime } from '@/lib/incremental-external-store-runtime'
 import * as weights from '@/lib/render-weight'
+import { $shellChoice } from '@/store/shell-variant'
 
 import {
   assistantMessage,
@@ -77,6 +78,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.restoreAllMocks()
 })
 
@@ -206,7 +208,8 @@ describe('streaming into a settled transcript', () => {
     expect(counts.filter(count => count !== 1)).toEqual([])
   })
 
-  it('does not rescan the transcript for composer-only updates, but still sees a replacement', async () => {
+  it.each([false, true])('does not rescan the transcript for composer-only updates, but still sees a replacement (portal: %s)', async portal => {
+    $shellChoice.set(portal)
     let runtime!: NonNullable<ReturnType<typeof useAssistantRuntime>>
     function Observe() {
       runtime = useAssistantRuntime()!
@@ -226,7 +229,8 @@ describe('streaming into a settled transcript', () => {
     )
     const { findByText, rerender } = render(surface(assistantMessage()))
     await findByText('done')
-    const scans = [identity, weight, receipts, fold]
+    // Only Classic folds a whole turn; the redesigned shell never computes that fold.
+    const scans = portal ? [identity, weight, receipts] : [identity, weight, receipts, fold]
     for (const scan of scans) {
       expect(scan).toHaveBeenCalled()
       scan.mockClear()
@@ -236,7 +240,7 @@ describe('streaming into a settled transcript', () => {
       await act(async () => runtime.thread.composer.setText(draft))
     }
     expect(runtime.thread.composer.getState().text).toBe('abc')
-    expect(scans.map(scan => scan.mock.calls.length)).toEqual([0, 0, 0, 0])
+    expect(scans.map(scan => scan.mock.calls.length)).toEqual(scans.map(() => 0))
 
     rerender(surface({ ...assistantMessage(), content: [{ type: 'text', text: 'updated reply' }] }))
     await findByText('updated reply')

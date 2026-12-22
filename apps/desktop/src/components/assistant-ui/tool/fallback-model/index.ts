@@ -1509,6 +1509,25 @@ function dynamicTitle(
   return fallback
 }
 
+// Selectors run on every text delta. Never parse every completed result again
+// just because the next token arrived. A changed part has a new identity.
+const successfulParts = new WeakMap<ToolPart, boolean>()
+
+export function completedSuccessfully(part: ToolPart): boolean {
+  const cached = successfulParts.get(part)
+  if (cached !== undefined) {
+    return cached
+  }
+
+  const result = toolResultRecord(part)
+  // Output can make a nonzero exit neutral for styling, but not safe to fold.
+  const exit = part.toolName === 'terminal' ? numberValue(result.exit_code) : null
+  const success = toolStatus(part, result) === 'success' && (exit === null || exit === 0)
+  successfulParts.set(part, success)
+
+  return success
+}
+
 /** Status + detected preview target only — for feeds that never render the
  *  row (the live completion handler) and must not pay for titles/details. */
 export function toolPreviewOutcome(part: ToolPart): { previewTarget: string; status: ToolStatus } {

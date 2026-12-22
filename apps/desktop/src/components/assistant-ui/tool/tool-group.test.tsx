@@ -427,7 +427,45 @@ describe('a file edit among ordinary activity', () => {
 })
 
 describe('live tool run', () => {
+  afterEach(() => {
+    $shellChoice.set(null)
+  })
+
+  it('pages loose steps in the redesigned shell and leaves a folded run to its own line', async () => {
+    $shellChoice.set(true)
+    const message = groupedPendingMessage()
+
+    const reads = Array.from({ length: 60 }, (_, index) => ({
+      ...message.content[0],
+      toolCallId: `read-${index}`,
+      args: { path: `/repo/step-${index}.ts` },
+      result: { content: `result ${index}` }
+    }))
+
+    const content = [
+      ...reads.slice(0, 30),
+      ...reads.slice(30).flatMap((read, index) => [{ type: 'text', text: `Note ${index}` }, read])
+    ]
+
+    const { container } = render(<GroupHarness message={{ ...message, content } as unknown as ThreadMessage} />)
+    const rows = () => container.querySelectorAll('[data-tool-row]')
+    const older = () => container.querySelector<HTMLButtonElement>('[data-older-tool-steps]')
+
+    await waitFor(() => expect(container.textContent).toContain('step-59.ts'))
+    expect(container.querySelectorAll('[data-tool-summary]')).toHaveLength(1)
+    expect(rows()).toHaveLength(24)
+    expect(older()?.textContent).toContain('6')
+
+    fireEvent.click(older()!)
+    expect(rows()).toHaveLength(30)
+    expect(older()).toBeNull()
+
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-tool-summary] button')!)
+    await waitFor(() => expect(rows()).toHaveLength(42))
+  })
+
   it('pages successful steps across runs without hiding decisions, errors, or the latest work', async () => {
+    $shellChoice.set(false) // Classic lists every live call; the redesigned shell folds runs
     const message = groupedPendingMessage()
     const read = (index: number) => ({
       ...message.content[0],
@@ -475,6 +513,7 @@ describe('live tool run', () => {
   })
 
   it('keeps an open result across the cut and restores a late failure without moving the approval', async () => {
+    $shellChoice.set(false)
     const message = groupedPendingMessage()
     const reads = Array.from({ length: 60 }, (_, i) => ({
       ...message.content[0],

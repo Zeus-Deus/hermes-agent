@@ -5,6 +5,7 @@ import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use
 
 import { useSessionView } from '@/app/chat/session-view'
 import { ImageBubbleContext } from '@/hooks/use-media-image'
+import { usePortalShell } from '@/store/shell-variant'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureStates, setToolDisclosureOpen } from '@/store/tool-view'
 import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
@@ -12,6 +13,7 @@ import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
+import { TaskHistory } from './task-history'
 import {
   finiteSeconds,
   type TurnWorkFold,
@@ -57,6 +59,7 @@ interface ResponseMessagesProps {
 
 interface ResponseRow {
   id: string
+  checkpoint?: boolean
   role: string
   hasText: boolean
   rows: number[]
@@ -70,6 +73,7 @@ interface ResponseRow {
 
 interface ResponseSection {
   key: string
+  checkpoints?: string[]
   ids: string[]
   assistantIds: string[]
   /** The durable rows the section's messages stand for. */
@@ -159,6 +163,7 @@ export const ResponseMessages = memo(
                 {
                   id,
                   role: responseMessageRole(message),
+                  checkpoint: message.metadata?.custom?.asyncResultKind === 'checkpoint',
                   hasText: contentHasVisibleText(message.content),
                   rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
                   ...(message.role === 'system' &&
@@ -205,6 +210,9 @@ export const ResponseMessages = memo(
         }
 
         section.ids.push(row.id)
+        if (row.checkpoint) {
+          ;(section.checkpoints ??= []).push(row.id)
+        }
         section.rows.push(...row.rows)
 
         if (row.role === 'assistant' && row.hasText) {
@@ -230,7 +238,12 @@ export const ResponseMessages = memo(
       ...sections.map(section =>
         section.response ? (
           <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
-            <TurnWorkSection ids={section.ids} promptId={section.promptId} rows={section.rows}>
+            <TurnWorkSection
+              checkpoints={section.checkpoints}
+              ids={section.ids}
+              promptId={section.promptId}
+              rows={section.rows}
+            >
               {section.ids.map(id => (
                 <ImageBubbleContext key={id} value={rowKeys.keyFor(id)}>
                   <ThreadPrimitive.Unstable_MessageById components={components} messageId={id} />
@@ -326,7 +339,7 @@ export function responseTurnWorkFoldSignature(
       continue
     }
 
-    // Live, nothing folds: every thought and tool call stays its own row.
+    // Classic folds a whole turn only once it settles.
     if (id === tail || message.status?.type === 'running') {
       return ''
     }
@@ -401,19 +414,48 @@ function useOpenDisclosures(ids: readonly string[]): string {
   return useStore($open)
 }
 
-/** A response's container, and the line each of its turns' finished work folds into (`turn-work-fold.tsx`). */
-function TurnWorkSection({
-  children,
-  ids,
-  promptId,
-  rows
-}: {
+interface TurnWorkSectionProps {
+  checkpoints?: readonly string[]
   /** One element per id, in order. */
   children: readonly ReactNode[]
   ids: readonly string[]
   promptId?: string
   rows: readonly number[]
-}) {
+}
+
+function TurnWorkSection(props: TurnWorkSectionProps) {
+  // Portal groups adjacent operations in ToolGroupSlot. Folding the entire
+  // turn again would also hide intervening replies, decisions and edits.
+  if (usePortalShell()) {
+    const { children, checkpoints, ids } = props
+    const grouped = checkpoints && checkpoints.length > 1 ? new Set(checkpoints) : null
+
+    return (
+      <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
+        {grouped
+          ? ids.map((id, index) => {
+              if (!grouped.has(id)) {
+                return children[index]
+              }
+              if (id !== checkpoints?.at(-1)) {
+                return null
+              }
+
+              return (
+                <TaskHistory count={grouped.size} key={id}>
+                  {children.filter((_, i) => grouped.has(ids[i]!))}
+                </TaskHistory>
+              )
+            })
+          : children}
+      </div>
+    )
+  }
+
+  return <ClassicTurnWorkSection {...props} />
+}
+
+function ClassicTurnWorkSection({ children, ids, promptId, rows }: TurnWorkSectionProps) {
   // The work log is the tool feed: with `display.tool_progress` off there is no
   // log to fold, and the calls the user still has to see stay where they are.
   const showToolActivity = useStore($showToolActivity)
