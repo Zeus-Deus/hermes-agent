@@ -1,5 +1,5 @@
 import { type ThreadMessage } from '@assistant-ui/react'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $displayTimestamps } from '@/store/display-timestamps'
@@ -427,6 +427,81 @@ describe('a file edit among ordinary activity', () => {
 })
 
 describe('live tool run', () => {
+  it('pages successful steps across runs without hiding decisions, errors, or the latest work', async () => {
+    const message = groupedPendingMessage()
+    const read = (index: number) => ({
+      ...message.content[0],
+      toolCallId: `read-${index}`,
+      args: { path: `/repo/step-${index}.ts` },
+      result: { content: `result ${index}` }
+    })
+    const reads = Array.from({ length: 80 }, (_, i) => read(i))
+    const content = [
+      ...reads.slice(0, 20),
+      {
+        ...message.content[1],
+        toolCallId: 'failed',
+        args: { command: 'check' },
+        result: { exit_code: 2, output: 'bad' }
+      },
+      message.content[1],
+      editBetweenRunsMessage().content[2],
+      ...reads.slice(20, 40),
+      { type: 'text', text: 'Still working' },
+      ...reads.slice(40)
+    ]
+    const { container } = render(<GroupHarness message={{ ...message, content } as ThreadMessage} />)
+    const rows = () => Array.from(container.querySelectorAll('[data-tool-row]'), row => row.textContent)
+
+    await waitFor(() => expect(rows().join(' ')).toContain('step-79.ts'))
+    expect(rows().length).toBeLessThan(40)
+    expect(rows().join(' ')).not.toContain('step-0.ts')
+    expect(rows().join(' ')).toContain('check')
+    expect(container.querySelector('[data-file-edit]')).toBeTruthy()
+    expect(container.querySelector('.glyph-spinner')).toBeTruthy()
+    expect(container.textContent).toContain('Still working')
+
+    const older = () => container.querySelector<HTMLButtonElement>('[data-older-tool-steps]')
+    expect(older()).toBeTruthy()
+    fireEvent.click(older()!)
+    expect(rows().length).toBeLessThan(content.length - 1)
+
+    for (let page = 0; older() && page < 8; page++) {
+      fireEvent.click(older()!)
+    }
+
+    expect(older()).toBeNull()
+    expect(rows().flatMap(row => row?.match(/step-\d+\.ts/g) ?? [])).toEqual(reads.map((_, i) => `step-${i}.ts`))
+  })
+
+  it('keeps an open result across the cut and restores a late failure without moving the approval', async () => {
+    const message = groupedPendingMessage()
+    const reads = Array.from({ length: 60 }, (_, i) => ({
+      ...message.content[0],
+      toolCallId: `call-${i}`,
+      args: { path: `/repo/file-${i}.ts` },
+      result: { content: `contents of file ${i}` }
+    }))
+    const view = (content: unknown[]) => <GroupHarness message={{ ...message, content } as ThreadMessage} />
+    const { container, rerender } = render(view(reads.slice(0, 3)))
+    const toggle = container.querySelector<HTMLButtonElement>('[data-tool-row] button[aria-expanded]')!
+    fireEvent.click(toggle)
+    await screen.findByText('contents of file 0')
+
+    rerender(view(reads))
+    await waitFor(() => expect(container.textContent).toContain('file-59.ts'))
+    expect(container.querySelector('[data-tool-open] button[aria-expanded]')).toBe(toggle)
+    expect(container.textContent).not.toContain('file-1.ts')
+
+    act(() => setApprovalRequest({ command: 'check', description: 'review', sessionId: 'sess-1' }))
+    const reject = await screen.findByRole('button', { name: /Reject/ })
+    const failed = { ...reads[1], result: { error: 'Permission denied' } }
+    rerender(view([reads[0], failed, ...reads.slice(2)]))
+    await waitFor(() => expect(container.textContent).toContain('file-1.ts'))
+    expect(screen.getByRole('button', { name: /Reject/ })).toBe(reject)
+    expect(reject.closest('[hidden], [inert], [data-tool-group]')).toBeNull()
+  })
+
   it('lists every call as its own row, with no summary or one-line ticker', async () => {
     const { container } = render(<GroupHarness message={betweenSequentialCallsMessage()} />)
 

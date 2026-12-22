@@ -90,6 +90,7 @@ import {
   type ToolView
 } from './fallback-model'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
+import { EarlierToolSteps, ToolHistoryContext } from './tool-history-window'
 import {
   ToolOutputPreviewBar,
   type ToolOutputPreviewCopy,
@@ -1530,6 +1531,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const rows = Children.toArray(children)
   const messageId = useAuiState(state => state.message.id)
   const folded = useWorkFolded(messageId, startIndex)
+  const history = useContext(ToolHistoryContext)
 
   // A finished turn's work is one line above the answer; only what the user
   // asked for or decided on (an image, a consent card) stays out of it.
@@ -1546,15 +1548,26 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 
   return (
     <ToolEmbedContext.Provider value={false}>
-      {items.map(item =>
-        item.kind === 'card' ? (
-          <Fragment key={`card:${item.index}`}>{rows[item.index]}</Fragment>
-        ) : (
-          <ToolRun endIndex={startIndex + item.end} key={`run:${item.start}`} startIndex={startIndex + item.start}>
-            {rows.slice(item.start, item.end + 1)}
-          </ToolRun>
-        )
+      {!recordView && history && history.first >= startIndex && history.first <= endIndex && (
+        <EarlierToolSteps history={history} />
       )}
+      {items.map(item => {
+        if (item.kind === 'card') {
+          return <Fragment key={`card:${item.index}`}>{rows[item.index]}</Fragment>
+        }
+
+        const run = rows.slice(item.start, item.end + 1)
+        const visible =
+          history && !recordView
+            ? run.filter((_, offset) => !history.hidden.has(startIndex + item.start + offset))
+            : run
+
+        return visible.length ? (
+          <ToolRun endIndex={startIndex + item.end} key={`run:${item.start}`} startIndex={startIndex + item.start}>
+            {visible}
+          </ToolRun>
+        ) : null
+      })}
     </ToolEmbedContext.Provider>
   )
 }
