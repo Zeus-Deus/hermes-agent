@@ -65,6 +65,35 @@ export function scrollRestoreNeedsMask(
   return !(returningAtBottom && position.clientHeight > 0 && threadScrollDistanceFromBottom(position) <= 1)
 }
 
+/** Whether a restore has already put a chat at its bottom, in the commit its rows landed in. */
+export function landedAtBottom(
+  target: ThreadScrollState,
+  { clientHeight, scrollHeight }: Pick<ThreadScrollMetrics, 'clientHeight' | 'scrollHeight'>,
+  appliedTop: number | null
+): boolean {
+  return (
+    target.kind === 'bottom' && clientHeight > 0 && appliedTop !== null && appliedTop >= scrollHeight - clientHeight - 1
+  )
+}
+
+/** On a transcript viewport whose restore already landed: the app's own switch mask leaves it visible. */
+export const RESTORE_LANDED_ATTRIBUTE = 'data-restore-landed'
+
+/**
+ * `holdSessionSwitching` for the scroll restore. A chat already at its bottom has no jump to hide
+ * (its resize observer re-pins it before each paint), and hiding it anyway restyled every element of
+ * the transcript twice and kept it off screen for two frames. The marker stays set for themes.
+ */
+export function holdRestoreSwitching(viewport: HTMLElement, landed: boolean): () => void {
+  viewport.toggleAttribute(RESTORE_LANDED_ATTRIBUTE, landed)
+  const release = holdSessionSwitching(viewport)
+
+  return () => {
+    release()
+    viewport.removeAttribute(RESTORE_LANDED_ATTRIBUTE)
+  }
+}
+
 /** Mark the chat surface containing `from` as switching; returns the release. */
 export function holdSessionSwitching(from: HTMLElement | null): () => void {
   const surface = from?.closest<HTMLElement>('[data-chat-surface]')

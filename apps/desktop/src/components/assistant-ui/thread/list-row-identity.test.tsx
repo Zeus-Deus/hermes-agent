@@ -236,6 +236,32 @@ describe('transcript row identity', () => {
     ])
   })
 
+  it('keeps the loaded replies mounted when older replies and then their prompt page in above them', async () => {
+    // A page can start inside a long tool turn. Its prompt arriving used to replace every reply on screen.
+    const [prompt, answer] = storedTurns(0, 1)
+    const reply = (n: number) =>
+      ({
+        ...answer!,
+        id: `reply-${n}`,
+        content: [{ type: 'text', text: `step ${n}` }],
+        metadata: assistantMeta({ rowId: 200 + n })
+      }) as ThreadMessage
+    const next = storedTurns(50, 1).map(message => ({ ...message, id: `next-${message.id}`, metadata: { ...message.metadata, custom: { rowId: 300 + (message.role === 'user' ? 0 : 1) } } }) as ThreadMessage)
+    const root = (n: number) => container.querySelector(`[data-reply-row-id="${200 + n}"]`)
+    const { container, rerender } = render(<Harness messages={[reply(3), reply(4), ...next]} />)
+    await waitFor(() => expect(root(3)).not.toBeNull())
+    const loaded = [root(3), root(4)]
+
+    rerender(<Harness messages={[reply(2), reply(3), reply(4), ...next]} />)
+    await waitFor(() => expect(root(2)).not.toBeNull())
+    expect([root(3), root(4)].map((node, index) => node === loaded[index])).toEqual([true, true])
+
+    rerender(<Harness messages={[prompt!, reply(1), reply(2), reply(3), reply(4), ...next]} />)
+    await waitFor(() => expect(container.textContent).toContain('prompt 0'))
+    expect([root(3), root(4)].map((node, index) => node === loaded[index])).toEqual([true, true])
+    expect(turnRows(container)).toHaveLength(2)
+  })
+
   it('rebinds a standalone answer when a page starts after its prompt and the live id retires', async () => {
     const answer = (id: string, text: string): ThreadMessage => ({
       id,

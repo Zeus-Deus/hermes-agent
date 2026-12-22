@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useInsertionEffect } from 'react'
 
 /** Who holds each attribute on <html>, and the value each holder gives it. */
 const holders = new Map<string, Map<symbol, string>>()
@@ -23,9 +23,12 @@ function apply(attribute: string) {
  * This is what a `:root:has(.thing) .far-away` selector would say, without its cost: with :has()
  * anchored on the root, Chromium re-matches every :has() rule in the app across the whole document
  * on each DOM change (a keystroke in a long chat restyled thousands of elements).
+ *
+ * An insertion effect, so the attribute lands with the commit's own DOM changes, before any layout
+ * effect measures. Written after them, it restyled the window a second time for the same commit.
  */
 export function useRootAttribute(attribute: string, value: boolean | null | string): void {
-  useEffect(() => {
+  useInsertionEffect(() => {
     if (value === false || value === null) {
       return
     }

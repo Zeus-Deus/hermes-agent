@@ -7,10 +7,12 @@
  * Beside a workspace page the chat sidebar is collapsed for the route, not unmounted
  * (pane-shell/tree/store-route-collapse.ts). Background sessions keep streaming into their stores.
  */
-import { memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { useStore } from '@nanostores/react'
+import { memo, type ReactNode, type RefObject, useInsertionEffect, useLayoutEffect, useRef, useState } from 'react'
 import { type Location, Routes, useLocation } from 'react-router'
 
 import { PaneVisibleContext, usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { $chatOffRoute } from '@/components/pane-shell/tree/store-route-collapse'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -58,19 +60,70 @@ function useFocusReturn(covered: boolean) {
   return ref
 }
 
+/** Keeps a covered region at the size it last had on screen. A workspace page drops the chat's header and
+ *  sidebar, so the chat under it would grow, and a taller transcript has a shorter scroll range: Chromium
+ *  pulls a chat parked at its end up by the header's height, and coming back had to lay it out again, move
+ *  it back and mask the jump. An insertion effect, so the real box is back before any layout effect measures. */
+function useKeptBox(ref: RefObject<HTMLDivElement | null>, kept: boolean, covered: boolean) {
+  const box = useRef<{ height: number; width: number } | null>(null)
+
+  useLayoutEffect(() => {
+    const region = ref.current
+
+    if (!region || !kept || covered) {
+      return
+    }
+
+    const observer = new ResizeObserver(([entry]) => {
+      const { height, width } = entry.contentRect
+
+      // A hidden pane measures 0: that is not a size to keep.
+      if (height > 0 && width > 0) {
+        box.current = { height, width }
+      }
+    })
+
+    observer.observe(region)
+
+    return () => observer.disconnect()
+  }, [covered, kept, ref])
+
+  useInsertionEffect(() => {
+    const region = ref.current
+
+    if (!region || !kept || !covered || !box.current) {
+      return
+    }
+
+    region.style.width = `${box.current.width}px`
+    region.style.height = `${box.current.height}px`
+    // A window made smaller meanwhile must not leave the pane scrollable under the page.
+    region.style.maxWidth = region.style.maxHeight = '100%'
+
+    return () => {
+      for (const property of ['width', 'height', 'max-width', 'max-height']) {
+        region.style.removeProperty(property)
+      }
+    }
+  }, [covered, kept, ref])
+}
+
 interface CoveredRegionProps {
   children: ReactNode
   /** The box it takes: exactly the one its content had without it. */
   className: string
   covered: boolean
+  /** Keep the size it had on screen while covered, for a cover that also changes the box around it. */
+  keepBox?: boolean
   slot?: string
 }
 
 /** A region that something else paints over: skipped by style, layout and paint while covered
  *  (`content-visibility: hidden` keeps its rendering state, so uncovering is a flip, not a rebuild),
  *  inert and hidden from assistive tech. */
-function CoveredRegion({ children, className, covered, slot }: CoveredRegionProps) {
+function CoveredRegion({ children, className, covered, keepBox = false, slot }: CoveredRegionProps) {
   const ref = useFocusReturn(covered)
+  useKeptBox(ref, keepBox, covered)
   const visible = usePaneVisible() && !covered
 
   useRootAttribute('data-route-covered', covered)
@@ -138,6 +191,10 @@ export function KeptChatRoutes({ chat, cover, pages }: KeptChatRoutesProps) {
   const onChat = appViewForPath(current.location.pathname) === 'chat'
   const [kept, setKept] = useState<RouterLocation | null>(onChat ? current : null)
   const covered = Boolean(cover)
+  // The chat sidebar comes back one commit after the route does (NavigationWithChatSidebar, before
+  // paint). Uncovering the chat ahead of it styled and laid out the whole transcript at the page's
+  // full width, then all of it again beside the sidebar, so wait and do both in that one commit.
+  const pageLayout = useStore($chatOffRoute)
 
   if (onChat && (!kept || !samePlace(kept.location, current.location))) {
     setKept(current)
@@ -146,7 +203,7 @@ export function KeptChatRoutes({ chat, cover, pages }: KeptChatRoutesProps) {
   return (
     <>
       {kept && (
-        <CoveredRegion className="absolute inset-0" covered={!onChat || covered}>
+        <CoveredRegion className="absolute inset-0" covered={!onChat || pageLayout || covered} keepBox>
           <ChatAt chat={chat} location={kept} />
         </CoveredRegion>
       )}

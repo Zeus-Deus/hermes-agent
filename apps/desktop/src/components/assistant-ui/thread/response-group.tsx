@@ -1,7 +1,17 @@
 import { ThreadPrimitive } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
-import { type ComponentProps, createContext, Fragment, memo, type ReactNode, use, useCallback, useMemo } from 'react'
+import {
+  type ComponentProps,
+  createContext,
+  Fragment,
+  memo,
+  type ReactNode,
+  use,
+  useCallback,
+  useMemo,
+  useState
+} from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { ImageBubbleContext } from '@/hooks/use-media-image'
@@ -14,6 +24,7 @@ import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } fr
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import { TaskHistory } from './task-history'
+import { RunKeys } from './transcript-rows'
 import {
   finiteSeconds,
   type TurnWorkFold,
@@ -52,6 +63,9 @@ export const ResponseMessageIds = createContext<readonly string[]>([])
 
 interface ResponseMessagesProps {
   components: ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
+  /** Whether Classic may fold the finished work. False for replies at the end of a page that starts
+   *  after their prompt: nothing has closed them yet. */
+  foldWork?: boolean
   /** The turn's messages, by id. Ids, not positions: older history loading in front of a turn
    *  moves every position after it, and a row addressed by position was rebuilt on each load. */
   ids: readonly string[]
@@ -146,10 +160,11 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
  * were positions), a freeze that grew with the transcript: 1s at 240 messages, 4s at 1,200.
  */
 export const ResponseMessages = memo(
-  function ResponseMessages({ components, ids }: ResponseMessagesProps) {
+  function ResponseMessages({ components, foldWork = true, ids }: ResponseMessagesProps) {
     // Captions are kept per chat (a branch shares its parent's prompt ids, not its stored id).
     const chatId = useStore(useSessionView().$transcriptStoredId)
     const rowKeys = use(TranscriptRowKeysContext)
+    const [sectionKeys] = useState(() => new RunKeys())
     const signature = useTranscriptSelector(({ messages }) => {
       const receipted = receiptRows(messages, message => responseMessageRole(message) === 'user')
 
@@ -220,8 +235,11 @@ export const ResponseMessages = memo(
         }
       }
 
-      return result
-    }, [signature])
+      // An older page can add replies in front of a section: it stays the same section.
+      const keys = sectionKeys.resolve(result.map(section => section.ids))
+
+      return result.map((section, index) => ({ ...section, key: keys[index]! }))
+    }, [sectionKeys, signature])
 
     // Voice Chat's spoken lines (not its answer) sit under the prompt (or the voice aside) they
     // followed, and the ones said after the answer close the turn.
@@ -240,6 +258,7 @@ export const ResponseMessages = memo(
           <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
             <TurnWorkSection
               checkpoints={section.checkpoints}
+              foldWork={foldWork}
               ids={section.ids}
               promptId={section.promptId}
               rows={section.rows}
@@ -267,7 +286,8 @@ export const ResponseMessages = memo(
       ))
     ]
   },
-  (previous, next) => previous.components === next.components && sameIds(previous.ids, next.ids)
+  (previous, next) =>
+    previous.components === next.components && previous.foldWork === next.foldWork && sameIds(previous.ids, next.ids)
 )
 
 /** One turn's fold inside a response section: its "Worked for" line sits above `startId`. */
@@ -418,6 +438,7 @@ interface TurnWorkSectionProps {
   checkpoints?: readonly string[]
   /** One element per id, in order. */
   children: readonly ReactNode[]
+  foldWork: boolean
   ids: readonly string[]
   promptId?: string
   rows: readonly number[]
@@ -455,12 +476,12 @@ function TurnWorkSection(props: TurnWorkSectionProps) {
   return <ClassicTurnWorkSection {...props} />
 }
 
-function ClassicTurnWorkSection({ children, ids, promptId, rows }: TurnWorkSectionProps) {
+function ClassicTurnWorkSection({ children, foldWork, ids, promptId, rows }: TurnWorkSectionProps) {
   // The work log is the tool feed: with `display.tool_progress` off there is no
   // log to fold, and the calls the user still has to see stay where they are.
   const showToolActivity = useStore($showToolActivity)
   const workFolds = useTurnWorkFolds(ids, promptId)
-  const folds = showToolActivity ? workFolds : NO_FOLDS
+  const folds = showToolActivity && foldWork ? workFolds : NO_FOLDS
   // An opened fold stays open while the turn is re-read under other ids and
   // bubbles (`ResponseKeys`) and while the stored chat's runtime attaches: the
   // key is the response's lasting identity in the chat's stored session, plus

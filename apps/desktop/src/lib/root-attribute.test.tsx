@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import { cleanup, render } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { useRootAttribute } from './root-attribute'
@@ -28,6 +29,22 @@ describe('useRootAttribute', () => {
     expect(root.getAttribute('data-fact')).toBe('chats')
     view.unmount()
     expect(root.hasAttribute('data-fact')).toBe(false)
+  })
+
+  it('is in place before a layout effect of the same commit measures', () => {
+    const seen: boolean[] = []
+
+    function Measured({ value }: { value: boolean }) {
+      useLayoutEffect(() => {
+        seen.push(root.hasAttribute('data-fact'))
+      }, [value])
+
+      return <Holder name="data-fact" value={value} />
+    }
+
+    const view = render(<Measured value />)
+    view.rerender(<Measured value={false} />)
+    expect(seen).toEqual([true, false])
   })
 
   it('keeps the attribute while any holder remains', () => {

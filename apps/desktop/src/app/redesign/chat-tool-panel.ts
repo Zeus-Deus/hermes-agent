@@ -1,8 +1,12 @@
-import { atom, computed, type WritableAtom } from 'nanostores'
+import { computed, type WritableAtom } from 'nanostores'
 
 import { allPaneIds, type LayoutNode } from '@/components/pane-shell/tree/model'
 import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
-import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
+import {
+  $chatOffRoute,
+  $routeCollapsedPanes,
+  setPaneRouteCollapsed
+} from '@/components/pane-shell/tree/store-route-collapse'
 import { persistentAtom } from '@/lib/persisted'
 import { $fileBrowserOpen } from '@/store/layout'
 import { $overviewOpen } from '@/store/overview-pane'
@@ -268,11 +272,8 @@ export function bindChatToolPanels(): () => void {
   return () => stops.forEach(stop => stop())
 }
 
-/** True while the route shows something other than a chat (a page, or an overlay over one). */
-const $chatToolsOffRoute = atom(false)
-
 export function setChatToolsOffRoute(off: boolean): void {
-  $chatToolsOffRoute.set(off)
+  $chatOffRoute.set(off)
 }
 
 const $toolPanesInTree = computed($layoutTree, tree => (tree ? allPaneIds(tree).filter(isTool) : []))
@@ -281,7 +282,7 @@ const $toolPanesInTree = computed($layoutTree, tree => (tree ? allPaneIds(tree).
  *  agent opening a Browser tab in the background); release them all on return. */
 export function bindChatToolRouteCollapse(): () => void {
   const sync = () => {
-    const off = $chatToolsOffRoute.get()
+    const off = $chatOffRoute.get()
     const panes = new Set($toolPanesInTree.get())
 
     for (const id of $routeCollapsedPanes.get()) {
@@ -295,7 +296,7 @@ export function bindChatToolRouteCollapse(): () => void {
     }
   }
 
-  const stops = [$chatToolsOffRoute.subscribe(sync), $toolPanesInTree.listen(sync)]
+  const stops = [$chatOffRoute.subscribe(sync), $toolPanesInTree.listen(sync)]
 
   return () => stops.forEach(stop => stop())
 }

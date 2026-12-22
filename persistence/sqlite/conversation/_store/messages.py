@@ -1329,12 +1329,11 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     else:
         select_cols, preview_params = "chosen.*", []
     filters = f"{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}{uid_admit_sql(conn, 'messages')}{keyset} AND {slot} = id"
-    source = "SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)"
-    candidates = source.format("idx_messages_session_id") + filters
-    if after is not None and latest:
-        # Seek ordinary slots and include anchors whose forward link crosses the cursor.
-        candidates = (source.format("idx_messages_display_page") + " AND display_order < ?2" + filters + " UNION ALL "
-                      + source.format("idx_messages_session_id") + " AND display_order >= ?2" + filters)
+    # A slot paints at its own id, so walking ids from the cursor meets every slot in page order, an anchor whose
+    # forward link crosses the cursor included, and stops at LIMIT. Seeking display_order instead has to sort
+    # everything older than the cursor first: half a second per page on a 60k-row chat.
+    candidates = ("SELECT display_order, id AS position FROM messages INDEXED BY idx_messages_session_id "
+                  f"WHERE session_id = ?1 AND (active = 1 OR compacted = 1){filters}")
     rows = conn.execute(
         f"""WITH page AS (
                    {candidates} ORDER BY position {direction}

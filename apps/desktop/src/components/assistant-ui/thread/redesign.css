@@ -53,10 +53,11 @@
    window; the spinner is a sibling and stays visible. holdSessionSwitching
    releases the marker when the settle loop finds a stable height, and each
    holder's own safety timer reveals the transcript even if that release is
-   lost, so the mask can never strand content hidden. */
-:root[data-shell='portal'] [data-chat-surface][data-session-switching] [data-slot='aui_thread-viewport']:not(
-    [data-hud-shell] *
-  ) {
+   lost, so the mask can never strand content hidden. A viewport that landed at
+   its bottom in the commit that brought its rows has no jump to hide. */
+:root[data-shell='portal']
+  [data-chat-surface][data-session-switching]
+  [data-slot='aui_thread-viewport']:not([data-restore-landed]):not([data-hud-shell] *) {
   visibility: hidden;
 }
 

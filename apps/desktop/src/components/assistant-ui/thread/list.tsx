@@ -4,10 +4,12 @@ import { atom } from 'nanostores'
 import {
   type ComponentProps,
   type CSSProperties,
+  type Dispatch,
   type FC,
   memo,
   type ReactNode,
   type RefObject,
+  type SetStateAction,
   startTransition,
   useCallback,
   useEffect,
@@ -45,6 +47,7 @@ import { isSecondaryWindow } from '@/store/windows'
 
 import { MessageRenderBoundary } from '../message-render-boundary'
 import { PendingApprovalStack } from '../tool/approval'
+import { FirstPaintTailContext } from '../tool/first-paint-tail'
 
 import { spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
@@ -52,9 +55,18 @@ import { prependLandingFromBottom, shouldAnchorBeforePrepend } from './prepend-a
 import { readingAnchorTop } from './reading-anchor'
 import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
-import { holdSessionSwitching, releaseHiddenTranscriptCaret, scrollRestoreNeedsMask } from './session-switching'
+import {
+  holdRestoreSwitching,
+  holdSessionSwitching,
+  landedAtBottom,
+  releaseHiddenTranscriptCaret,
+  scrollRestoreNeedsMask
+} from './session-switching'
 import { TranscriptOpening } from './transcript-opening'
+import { memberKeys, rowAt, RunKeys, transcriptRows } from './transcript-rows'
 import { matchesTranscriptOwner, resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
+import { useEarlierSteps } from './use-earlier-steps'
+import { useFirstPaintTail } from './use-first-paint-tail'
 import { useMessagesBelow } from './use-messages-below'
 import { usePrependMeasurementKeys } from './use-prepend-measurement-keys'
 import { hasTranscriptTextSelection, type ReaderHold, SCROLL_TARGET_EPSILON_PX, useReaderHold } from './use-reader-hold'
@@ -346,19 +358,27 @@ function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
   return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
 }
 
-function TranscriptRows({ children, ledger }: { children: ReactNode; ledger: TranscriptRowKeys }) {
+interface TranscriptRowsProps {
+  children: ReactNode
+  ledger: TranscriptRowKeys
+  tailOnly: boolean
+}
+
+function TranscriptRows({ children, ledger, tailOnly }: TranscriptRowsProps) {
   const [frames] = useState<ImageFrames>(() => new Map())
 
   return (
     <TranscriptRowKeysContext value={ledger}>
-      <ImageFramesContext value={frames}>{children}</ImageFramesContext>
+      <ImageFramesContext value={frames}>
+        <FirstPaintTailContext value={tailOnly}>{children}</FirstPaintTailContext>
+      </ImageFramesContext>
     </TranscriptRowKeysContext>
   )
 }
 
 interface TurnRowProps {
   components: ThreadMessageComponents
-  followedByPrompt: boolean
+  foldWork: boolean
   group: MessageGroup
   resetKey: string
   virtualized: boolean
@@ -391,7 +411,7 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
-const TurnRow = memo(function TurnRow({ components, followedByPrompt, group, resetKey, virtualized }: TurnRowProps) {
+const TurnRow = memo(function TurnRow({ components, foldWork, group, resetKey, virtualized }: TurnRowProps) {
   return (
     <div
       className={cn(
@@ -406,13 +426,8 @@ const TurnRow = memo(function TurnRow({ components, followedByPrompt, group, res
             className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
             data-slot="aui_turn-pair"
           >
-            <ResponseMessages components={components} ids={group.ids} />
+            <ResponseMessages components={components} foldWork={foldWork} ids={group.ids} />
           </div>
-        ) : followedByPrompt ? (
-          // A newest page can start in the previous answer. Use the same
-          // work log as when its prompt is loaded, rather than mounting every
-          // completed tool and folding it only when the reader scrolls up.
-          <ResponseMessages components={components} ids={[group.id]} key={group.id} />
         ) : (
           // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).
           <ThreadPrimitive.Unstable_MessageById components={components} key={group.id} messageId={group.id} />
@@ -699,6 +714,79 @@ function useTranscriptRenderBudget({
   return [renderBudget, setRenderBudget] as const
 }
 
+interface TranscriptBackfillOptions {
+  anchorBeforePrepend: () => void
+  hasGroups: boolean
+  hiddenCount: number
+  leftRows: () => boolean
+  paneBudget: number
+  renderBudget: number
+  setRenderBudget: Dispatch<SetStateAction<number>>
+  settleActiveRef: RefObject<boolean>
+}
+
+function useTranscriptBackfill({
+  anchorBeforePrepend,
+  hasGroups,
+  hiddenCount,
+  leftRows,
+  paneBudget,
+  renderBudget,
+  setRenderBudget,
+  settleActiveRef
+}: TranscriptBackfillOptions) {
+  // Backfill from the remount commit to the full budget after that commit
+  // painted — as a TRANSITION, so the heavy markdown + syntax highlight
+  // render of the older turns is interruptible instead of one long
+  // synchronous commit that freezes input right after the switch. Route
+  // changes stay urgent (main.tsx disables router transitions); it's exactly
+  // this backfill that belongs at background priority. "Show earlier" pages
+  // (budget > paneBudget) never re-enter here.
+  //
+  // In BOUNDED STEPS, not one jump to the full budget. A transition render is
+  // interruptible but its COMMIT is not, and one 20→600 step commits every
+  // backfilled turn at once — measured as a 780ms uninterruptible frame when
+  // the session was revealed while other tiles streamed (the flushes kept
+  // interrupting the transition, which finally landed whole, seconds later,
+  // mid-stream). Below the synchronous paint a step only finishes that paint;
+  // after it, each step is BACKFILL_STEP. The effect re-arms off the committed
+  // budget.
+  //
+  // Nothing to backfill while the transcript is still empty (a COLD switch);
+  // an anchor measured against the empty viewport would be consumed by the
+  // first-paint commit and leave the real prepend unanchored.
+  useEffect(() => {
+    if (!hasGroups || renderBudget >= paneBudget) {
+      return
+    }
+
+    let rafId = 0
+    let waits = 0
+
+    const step = () => {
+      // The settle loop is still laying out the first paint. A backfill
+      // commit in that same frame is the worst tab-switch task.
+      if (settleActiveRef.current && waits++ < 20) {
+        rafId = requestAnimationFrame(step)
+
+        return
+      }
+
+      // Prepending shifts the visible rows; restore their anchor in the same
+      // commit. With nothing hidden, an unconsumed anchor would pin a later append.
+      if (hiddenCount > 0 || leftRows()) {
+        anchorBeforePrepend()
+      }
+
+      startTransition(() => setRenderBudget(budget => nextTranscriptBackfillBudget(budget, paneBudget)))
+    }
+
+    rafId = requestAnimationFrame(step)
+
+    return () => cancelAnimationFrame(rafId)
+  }, [anchorBeforePrepend, hasGroups, hiddenCount, leftRows, paneBudget, renderBudget, setRenderBudget, settleActiveRef])
+}
+
 // Bind persistence to this transcript, not whichever Bot most recently
 // changed the global profile. Visibility changes do not transfer ownership.
 function useThreadScrollStorageKey(sessionKey: string | null | undefined, scrollProfile: string | undefined): string {
@@ -869,6 +957,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 }) => {
   const { empty, groups, identitySignature, structuralSignature, weightSignature } = useTranscriptStructure()
   const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
+  const [runKeyLedger] = useState(() => new RunKeys())
   const renderEmpty = empty && Boolean(emptyPlaceholder)
 
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
@@ -1010,56 +1099,28 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const visibleGroups = useMemo(() => (hiddenCount > 0 ? groups.slice(hiddenCount) : groups), [groups, hiddenCount])
   const branch = useThreadBranchFork(sessionId, sessionKey, usePortalShell(), groups, hiddenCount, olderAvailable)
 
-  // Backfill from the remount commit to the full budget after that commit
-  // painted — as a TRANSITION, so the heavy markdown + syntax highlight
-  // render of the older turns is interruptible instead of one long
-  // synchronous commit that freezes input right after the switch. Route
-  // changes stay urgent (main.tsx disables router transitions); it's exactly
-  // this backfill that belongs at background priority. "Show earlier" pages
-  // (budget > paneBudget) never re-enter here.
-  //
-  // In BOUNDED STEPS, not one jump to the full budget. A transition render is
-  // interruptible but its COMMIT is not, and one 20→600 step commits every
-  // backfilled turn at once — measured as a 780ms uninterruptible frame when
-  // the session was revealed while other tiles streamed (the flushes kept
-  // interrupting the transition, which finally landed whole, seconds later,
-  // mid-stream). Below the synchronous paint a step only finishes that paint;
-  // after it, each step is BACKFILL_STEP. The effect re-arms off the committed
-  // budget.
-  //
-  // Nothing to backfill while the transcript is still empty (a COLD switch);
-  // an anchor measured against the empty viewport would be consumed by the
-  // first-paint commit and leave the real prepend unanchored.
-  useEffect(() => {
-    if (!hasGroups || renderBudget >= paneBudget) {
-      return
-    }
+  const scrollStorageKey = useThreadScrollStorageKey(sessionKey, scrollProfile)
 
-    let rafId = 0
-    let waits = 0
+  const { leftRows, tailOnly } = useFirstPaintTail({
+    contentRef,
+    firstPaint: renderBudget <= FIRST_PAINT_BUDGET,
+    hasGroups,
+    paneVisible,
+    scrollRef,
+    scrollStorageKey,
+    sessionKey
+  })
 
-    const step = () => {
-      // The settle loop is still laying out the first paint. A backfill
-      // commit in that same frame is the worst tab-switch task.
-      if (settleActiveRef.current && waits++ < 20) {
-        rafId = requestAnimationFrame(step)
-
-        return
-      }
-
-      // Prepending shifts the visible rows; restore their anchor in the same
-      // commit. With nothing hidden, an unconsumed anchor would pin a later append.
-      if (hiddenCount > 0) {
-        anchorBeforePrepend()
-      }
-
-      startTransition(() => setRenderBudget(budget => nextTranscriptBackfillBudget(budget, paneBudget)))
-    }
-
-    rafId = requestAnimationFrame(step)
-
-    return () => cancelAnimationFrame(rafId)
-  }, [anchorBeforePrepend, hasGroups, hiddenCount, paneBudget, renderBudget, setRenderBudget])
+  useTranscriptBackfill({
+    anchorBeforePrepend,
+    hasGroups,
+    hiddenCount,
+    leftRows,
+    paneBudget,
+    renderBudget,
+    setRenderBudget,
+    settleActiveRef
+  })
 
   // Where the always-rendered live tail begins. Derived from the WEIGHTED
   // groups (render cost, not turns) so the tail is a viewport's worth of content —
@@ -1115,7 +1176,6 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // highlight, the budget backfill) changes scrollHeight WITHOUT a scroll
   // event, so a scroll-only cache records a stale offset (the gap #70478's
   // review threads flagged). Both legs write stateFromMetrics(el).
-  const scrollStorageKey = useThreadScrollStorageKey(sessionKey, scrollProfile)
   const restoredStorageKeyRef = useRef(scrollStorageKey)
 
   const liveScrollStateRef = useRef<ThreadScrollState>(THREAD_SCROLL_BOTTOM)
@@ -1286,7 +1346,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       remembered,
       settledReveal
     )
-    applyTarget(el, initialMetrics)
+    const appliedTop = applyTarget(el, initialMetrics)
 
     applyRestoreRef.current = () => {
       applyTarget(el)
@@ -1296,7 +1356,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     // The rows are in and about to be glued to their target: theme CSS may
     // hide this phase (data-session-switching) so the jump never paints. A
     // viewport that already sat on its target has no jump to hide.
-    const releaseSwitching = maskRestore ? holdSessionSwitching(el) : () => {}
+    const releaseSwitching = maskRestore ? holdRestoreSwitching(el, landedAtBottom(target, initialMetrics, appliedTop)) : () => {}
 
     // An anchor captured for the OUTGOING transcript must not be applied to
     // this one — a switch owns the position outright. The empty→non-empty
@@ -1710,6 +1770,21 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     }
   }, [anchorBeforePrepend, growBudget, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
 
+  const showEarlierStep = useEarlierSteps({
+    anchorBeforePrepend,
+    expandWindow,
+    growBudget,
+    hiddenCount,
+    loadSettledRef,
+    olderAvailable,
+    paneVisible,
+    restoreFromBottomRef,
+    scope: `${scrollStorageKey}\n${sessionKey}`,
+    setRenderBudget,
+    structuralSignature,
+    windowRequestRef
+  })
+
   const { showNewer } = useTranscriptEdgePaging({
     scrollRef,
     sessionKey,
@@ -1723,7 +1798,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     restoreFromBottomRef,
     cancelRestoreRef,
     stopScroll,
-    showEarlier,
+    showEarlier: showEarlierStep,
     expandNewerWindow,
     requestToLatest,
     onNewerRequested: pinFirstMountedRow
@@ -1855,29 +1930,30 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // "MessageRenderBoundary (children only)" by explain()). With it, React
   // bails out on element identity and a scroll flip re-renders nothing below.
   const rows = useMemo(() => {
-    const keys: string[] = []
+    const drawn = transcriptRows(visibleGroups, branch.fork ? branch.visibleIndex : null)
 
-    const rendered = visibleGroups.map((group, indexInVisible) => {
-      const key = groupRowKey(group, rowKeys)
-      keys.push(key)
+    const keys = runKeyLedger.resolve(drawn.map(({ group }) => memberKeys(group, rowKeys)))
+
+    const rendered = drawn.map(({ foldWork, group, last }, row) => {
+      const key = keys[row]!
       const measuringPrepend = prependBaselineKeys !== null && !prependBaselineKeys.has(key)
 
       return (
         <TurnRow
           components={components}
-          followedByPrompt={group.kind === 'standalone' && visibleGroups[indexInVisible + 1]?.kind === 'turn'}
+          foldWork={foldWork}
           group={group}
           key={key}
           resetKey={structuralSignature}
-          virtualized={!measuringPrepend && indexInVisible < tailStart}
+          virtualized={!measuringPrepend && last < tailStart}
         />
       )
     })
 
     visibleRowKeysRef.current = keys
 
-    return spliceBranchForkMarker(rendered, branch.fork, branch.visibleIndex)
-  }, [branch.fork, branch.visibleIndex, components, prependBaselineKeys, rowKeys, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef])
+    return spliceBranchForkMarker(rendered, branch.fork, rowAt(drawn, branch.visibleIndex))
+  }, [branch.fork, branch.visibleIndex, components, prependBaselineKeys, rowKeys, runKeyLedger, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef])
   const followingBottom = isAtBottom && !isHistorical
   const promptEdgeRef = useRef<HTMLDivElement>(null)
   const wheelShieldRef = useRef<HTMLDivElement>(null)
@@ -1918,7 +1994,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRows ledger={rowKeyLedger}>{rows}</TranscriptRows>
+            <TranscriptRows ledger={rowKeyLedger} tailOnly={tailOnly}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
             edge="newer"

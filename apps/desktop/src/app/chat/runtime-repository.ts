@@ -11,6 +11,39 @@ import { coalesceToolOnlyAssistants, createToolMergeCache, toRuntimeMessage } fr
 // already the final ThreadMessage the runtime consumes.
 const FALLBACK_STATUS = getAutoStatus(false, false, false, false, undefined)
 
+type RuntimePart = ThreadMessage['content'][number]
+
+/**
+ * `fromThreadMessageLike` copies every tool call on every call, and a live reply is converted again
+ * on each flush. Hand back the copy made the first time while the source part is the same object:
+ * everything downstream that remembers what it learned about a call (did it succeed, may it fold)
+ * looks it up by identity, and otherwise re-reads every finished result of a long goal per flush.
+ */
+function withSettledToolParts(
+  message: ThreadMessage,
+  sources: ChatMessage['parts'],
+  settled: WeakMap<object, RuntimePart>
+): ThreadMessage {
+  // Conversion drops empty text, never a tool call, so the calls line up in order.
+  const calls = sources.filter(part => part.type === 'tool-call')
+  let next = 0
+
+  const content = (message.content as readonly RuntimePart[]).map(part => {
+    const source = part.type === 'tool-call' ? calls[next++] : undefined
+
+    if (!source) {
+      return part
+    }
+
+    const held = settled.get(source) ?? part
+    settled.set(source, held)
+
+    return held
+  })
+
+  return { ...message, content } as ThreadMessage
+}
+
 /**
  * ChatMessage[] -> assistant-ui message repository, with a WeakMap identity
  * cache so unchanged messages convert once (and a tool-merge cache that folds
@@ -27,6 +60,7 @@ const FALLBACK_STATUS = getAutoStatus(false, false, false, false, undefined)
 export function useRuntimeMessageRepository(messages: ChatMessage[]): ExportedMessageRepository {
   const cacheRef = useRef(new WeakMap<ChatMessage, ThreadMessage>())
   const toolMergeCacheRef = useRef(createToolMergeCache())
+  const toolPartsRef = useRef(new WeakMap<object, RuntimePart>())
 
   return useMemo(() => {
     const items: { message: ThreadMessage; parentId: string | null }[] = []
@@ -71,7 +105,12 @@ export function useRuntimeMessageRepository(messages: ChatMessage[]): ExportedMe
         // row on each streamed delta is pure waste.
         const deduped = withUniqueToolCallIdsWithinMessage(message)
 
-        runtimeMessage = fromThreadMessageLike(toRuntimeMessage(deduped), message.id, FALLBACK_STATUS)
+        const converted = fromThreadMessageLike(toRuntimeMessage(deduped), message.id, FALLBACK_STATUS)
+
+        runtimeMessage =
+          converted.role === 'assistant'
+            ? withSettledToolParts(converted, deduped.parts, toolPartsRef.current)
+            : converted
         cacheRef.current.set(message, runtimeMessage)
       }
 

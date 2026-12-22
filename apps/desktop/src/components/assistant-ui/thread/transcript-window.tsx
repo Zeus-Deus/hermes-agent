@@ -153,9 +153,17 @@ export function resolveShowEarlierAction(hiddenCount: number, olderAvailable: bo
  */
 export const TOP_EDGE_PX = 48
 
+/**
+ * How many viewports above the fold scrolling up starts paging. The next step
+ * then mounts before the reader reaches the edge, so it never stops the scroll.
+ */
+export const EARLIER_LEAD_VIEWPORTS = 2
+
 export interface ShouldAutoShowEarlierInput {
   action: 'dom' | 'window' | null
   isAtBottom: boolean
+  /** Distance (px) from the top that already counts as the edge; defaults to `TOP_EDGE_PX`. */
+  leadPx?: number
   loadSettled: boolean
   restorePending: boolean
   scrollTop: number
@@ -173,12 +181,13 @@ export interface ShouldAutoShowEarlierInput {
 export function shouldAutoShowEarlier({
   action,
   isAtBottom,
+  leadPx = TOP_EDGE_PX,
   loadSettled,
   restorePending,
   scrollTop,
   wheelDeltaY
 }: ShouldAutoShowEarlierInput): boolean {
-  if (action == null || !loadSettled || restorePending || isAtBottom || scrollTop > TOP_EDGE_PX) {
+  if (action == null || !loadSettled || restorePending || isAtBottom || scrollTop > leadPx) {
     return false
   }
 

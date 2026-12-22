@@ -1,14 +1,19 @@
+import { useStore } from '@nanostores/react'
 import { act, cleanup, render, screen } from '@testing-library/react'
+import { useLayoutEffect, useRef } from 'react'
 import { MemoryRouter, Route, useNavigate } from 'react-router'
-import { afterEach, expect, it, onTestFinished } from 'vitest'
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { group } from '@/components/pane-shell/tree/model'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { KeptChatRoutes, LayoutTreeCover } from './route-cover'
+import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
 
 afterEach(cleanup)
 
@@ -159,4 +164,122 @@ it('flips usePaneVisible to false while covered by an overlay or workspace page'
 
   act(() => go('/s1'))
   expect(screen.getByText('chat').dataset.visible).toBe('true')
+})
+
+it('uncovers the chat only once the sidebar is back beside it, so it is never laid out at the page width', () => {
+  const previous = $shellChoice.get()
+  onTestFinished(() => void $shellChoice.set(previous))
+  $shellChoice.set(true)
+  const seen: (string | undefined)[] = []
+
+  function Sidebar() {
+    return <aside data-collapsed={String(useStore($routeCollapsedPanes).has('sessions'))} />
+  }
+
+  // Stands for the transcript, which measures itself in the commit that reveals it.
+  function Transcript() {
+    const visible = usePaneVisible()
+
+    useLayoutEffect(() => {
+      if (visible) {
+        seen.push(window.document.querySelector('aside')?.dataset.collapsed)
+      }
+    }, [visible])
+
+    return <p data-visible={String(visible)}>chat</p>
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/s1']}>
+      <RootTooltipProvider>
+        <Navigator />
+        <SimplifiedNavigationSurface onNavigate={() => undefined} />
+        <Sidebar />
+        <LayoutTreeCover>
+          <KeptChatRoutes
+            chat={<Route element={<Transcript />} path="/:sessionId" />}
+            pages={<Route element={<p>Library</p>} path="/artifacts" />}
+          />
+        </LayoutTreeCover>
+      </RootTooltipProvider>
+    </MemoryRouter>
+  )
+
+  for (const page of ['/artifacts', '/settings']) {
+    act(() => go(page))
+    expect(screen.getByText('chat').dataset.visible).toBe('false')
+    seen.length = 0
+    act(() => go('/s1'))
+    expect(screen.getByText('chat').dataset.visible).toBe('true')
+    expect(seen).toEqual(['false'])
+  }
+})
+
+it('keeps the covered chat at its on-screen size, and gives the real box back before it is measured', () => {
+  const observers = new Set<{ callback: ResizeObserverCallback; target?: Element }>()
+
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      entry: { callback: ResizeObserverCallback; target?: Element }
+      constructor(callback: ResizeObserverCallback) {
+        this.entry = { callback }
+      }
+      observe(target: Element) {
+        this.entry.target = target
+        observers.add(this.entry)
+      }
+      unobserve() {}
+      disconnect() {
+        observers.delete(this.entry)
+      }
+    }
+  )
+  onTestFinished(() => void vi.unstubAllGlobals())
+
+  const resize = (width: number, height: number) => {
+    for (const { callback, target } of observers) {
+      callback([{ contentRect: { height, width }, target } as unknown as ResizeObserverEntry], {} as ResizeObserver)
+    }
+  }
+
+  const measured: string[] = []
+
+  function Transcript() {
+    const visible = usePaneVisible()
+    const ref = useRef<HTMLParagraphElement>(null)
+
+    useLayoutEffect(() => {
+      if (visible) {
+        measured.push(ref.current?.parentElement?.style.width ?? 'missing')
+      }
+    }, [visible])
+
+    return <p ref={ref}>chat</p>
+  }
+
+  render(
+    <MemoryRouter initialEntries={['/s1']}>
+      <Navigator />
+      <KeptChatRoutes
+        chat={<Route element={<Transcript />} path="/:sessionId" />}
+        pages={<Route element={<p>Library</p>} path="/artifacts" />}
+      />
+    </MemoryRouter>
+  )
+
+  const region = screen.getByText('chat').parentElement!
+  act(() => resize(1252, 884))
+  act(() => resize(0, 0))
+  act(() => go('/artifacts'))
+  expect([region.style.width, region.style.height, region.style.maxWidth]).toEqual(['1252px', '884px', '100%'])
+
+  // The page's wider box is not the chat's.
+  act(() => resize(1592, 932))
+  measured.length = 0
+  act(() => go('/s1'))
+  expect(measured).toEqual([''])
+  expect(region.getAttribute('style') ?? '').toBe('')
+  act(() => go('/artifacts'))
+  expect(region.style.width).toBe('1252px')
 })

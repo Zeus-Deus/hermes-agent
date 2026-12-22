@@ -564,6 +564,44 @@ it('derives the message completion stamp from its parts even when the view holds
   expect(preserveLocalAssistantErrors(transcript, merged)[1]).toBe(merged[1])
 })
 
+it('folds a long live reply without rescanning the parts it already paired', () => {
+  const size = 400
+
+  const parts = (stamp?: number) =>
+    Array.from({ length: size }, (_, n) => ({
+      args: {},
+      argsText: '{}',
+      completedAt: stamp && stamp + n,
+      toolCallId: `call-${n}`,
+      toolName: 'terminal',
+      type: 'tool-call'
+    })) as unknown as ChatMessage['parts']
+
+  let reads = 0
+
+  const held = new Proxy(parts(100), {
+    get(target, key, receiver) {
+      reads += typeof key === 'string' && /^\d+$/.test(key) ? 1 : 0
+
+      return Reflect.get(target, key, receiver)
+    }
+  })
+
+  // Pairing is by call, not by place: the incoming reply lists its calls in another order.
+  const incoming = parts()
+  incoming.push(...incoming.splice(0, 3))
+
+  const [merged] = reconcileLocalAssistantTimeline(
+    [row('a1', 'assistant', '', { parts: incoming })],
+    [row('a1', 'assistant', '', { parts: held })]
+  )
+
+  expect(merged.parts.map(part => part.completedAt)).toEqual(
+    incoming.map(part => 100 + Number((part as { toolCallId: string }).toolCallId.slice(5)))
+  )
+  expect(reads).toBeLessThan(size * 12)
+})
+
 it('does not keep earlier streamed snapshots of a reply alive', async () => {
   // Each live flush folds the new tail row against the view's previous one. The
   // fold memo must not hold that previous row strongly, or every snapshot of a

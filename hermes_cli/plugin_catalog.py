@@ -24,7 +24,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
@@ -306,6 +306,58 @@ _YAML_CACHE_MAX = 8192
 _YAML_CACHE_LOCK = threading.Lock()
 
 
+# The parsed in-tree catalog, kept across processes: parsing it costs about a second of CPU, and every
+# Desktop start paid that in the default-plugins preflight and again in the gateway, while the first chat
+# list was loading. Raw mappings only: entry_from_mapping still validates each one on every load.
+_PARSED_CACHE_VERSION = 1
+_parsed_cache_roots: set[Path] = set()  # catalog dirs whose saved parse this process already took in
+
+
+def _parsed_cache_path() -> Path:
+    return _live_cache_path().with_name("plugin-catalog-parsed.json")
+
+
+def _seed_yaml_cache(root: Path) -> None:
+    """Take in the parse an earlier process saved for *root*, once per process. ``_read_yaml`` compares
+    each file's signature before using a row, so an edited entry is parsed again."""
+    with _YAML_CACHE_LOCK:
+        if root in _parsed_cache_roots:
+            return
+        _parsed_cache_roots.add(root)
+        try:
+            saved = json.loads(_parsed_cache_path().read_text(encoding="utf-8-sig"))
+            if saved["version"] == _PARSED_CACHE_VERSION and saved["root"] == str(root):
+                for name, (signature, data) in saved["files"].items():
+                    _YAML_CACHE.setdefault(root / name, (tuple(signature), data))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+            logger.debug("Plugin catalog: ignoring the saved parse: %s", exc)
+
+
+def _save_yaml_cache(root: Path, paths: list[Path]) -> None:
+    """Save the parse of *paths* for the next process. Rows JSON cannot hold exactly (a YAML date) and
+    files still too fresh for a stat signature (it carries a content digest) are left to be parsed again."""
+    from hermes_constants import mkdir_under_hermes_home
+    from utils.files import atomic_write_text
+    files = {}
+    with _YAML_CACHE_LOCK:
+        for path in paths:
+            signature, data = _YAML_CACHE.get(path, ((), None))
+            if not signature or signature[-1]:
+                continue
+            with suppress(TypeError, ValueError):
+                if json.loads(json.dumps(data)) == data:
+                    files[path.name] = (signature, data)
+    target = _parsed_cache_path()
+    try:
+        mkdir_under_hermes_home(target.parent)
+        atomic_write_text(target, json.dumps({"version": _PARSED_CACHE_VERSION, "root": str(root), "files": files}),
+                          tmp_prefix=f"{target.name}.tmp-")
+    except OSError as exc:
+        logger.debug("Plugin catalog: could not save the parse: %s", exc)
+
+
 def _read_yaml(path: Path) -> Any:
     """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
     ``utils.file_cache_version``) is parsed once per process, however many threads read it at once: every
@@ -346,14 +398,18 @@ def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []
+    paths = [path for path in sorted(root.glob("*.yaml")) if path.name != "removed.yaml"]
+    if catalog_dir is None:
+        _seed_yaml_cache(root)
+    held = {path: _YAML_CACHE.get(path) for path in paths}
     entries = []
-    for path in sorted(root.glob("*.yaml")):
-        if path.name == "removed.yaml":
-            continue
+    for path in paths:
         data = _read_yaml(path)
         entry = entry_from_mapping(data, str(path)) if data is not None else None
         if entry is not None:
             entries.append(entry)
+    if catalog_dir is None and any(_YAML_CACHE.get(path) is not held[path] for path in paths):
+        _save_yaml_cache(root, paths)
     return entries
 
 

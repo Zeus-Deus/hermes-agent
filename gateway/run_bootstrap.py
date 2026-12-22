@@ -867,6 +867,12 @@ def _start_gateway_install_signal_handlers(loop, shutdown_signal_handler, restar
         logger.info("Skipping signal handlers (not running in main thread).")
 
 
+# How long a Desktop or service gateway holds its speculative SDK import back. Right after READY, Desktop
+# mounts the dashboard and loads its first chat list; the import (over a second of CPU beside them) held the
+# GIL against both. A chat sent sooner imports the SDK itself, as it would have waited for this one.
+SDK_WARMUP_DELAY_SECS = 5.0
+
+
 async def _start_gateway_listener_and_runner(
     runner, _signal_initiated_shutdown: list, *, idle_exit: bool
 ) -> tuple[Optional[bool], Any, Optional[dict]]:
@@ -908,6 +914,8 @@ async def _start_gateway_listener_and_runner(
             _shutdown_gateway_health_export(runner)
     from gateway.run_api import preload_session_socket
     ws_preload = preload_session_socket() if idle_exit else None  # overlaps the adapter/cron start
+    if not idle_exit:  # a client's own gateway (chat -q, TUI) gets its first turn at once: warm it at once
+        runner._sdk_warmup_delay_secs = SDK_WARMUP_DELAY_SECS
 
     def _lifecycle_record_startup() -> Optional[dict]:
         # Report if the previous life died uncleanly (SIGKILL / OOM / VM death), then claim the

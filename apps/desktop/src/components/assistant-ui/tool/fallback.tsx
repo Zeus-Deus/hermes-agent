@@ -21,7 +21,6 @@ import {
 import { useSessionView } from '@/app/chat/session-view'
 import { AnsiText } from '@/components/assistant-ui/ansi-text'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
-import { SET_THEME_TOOL, setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
 import { useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
@@ -44,7 +43,6 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
-import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
@@ -72,14 +70,11 @@ import {
   buildToolView,
   clampForDisplay,
   cleanVisibleText,
-  completedSuccessfully,
-  CONNECTION_CARD_KEY,
   countDiffLineStats,
   inlineDiffFromResult,
   isCardTool,
   isFileEditTool,
   isPreviewableTarget,
-  isSilentTool,
   looksRedundant,
   type SearchResultRow,
   selectMessageRunning,
@@ -91,7 +86,9 @@ import {
   type ToolTitleAction,
   type ToolView
 } from './fallback-model'
+import { FIRST_PAINT_REST, firstPaintStart, FirstPaintTailContext } from './first-paint-tail'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
+import { SINGLE_STEP, toolGroupPart, useToolGroupNames } from './tool-group-names'
 import { EarlierToolSteps, ToolHistoryContext } from './tool-history-window'
 import {
   ToolOutputPreviewBar,
@@ -1089,10 +1086,6 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
 
 export type RunItem = { end: number; kind: 'run'; start: number } | { index: number; kind: 'card' }
 
-// Still a row, not a card: preserve its approval, drawer and focus lifecycle
-// as a pending call completes or the next operation arrives.
-const SINGLE_STEP = '\u0001'
-
 /**
  * Split a range of parts into cards and the runs of activity between them.
  *
@@ -1261,9 +1254,18 @@ interface ToolRunState {
 function useToolRun(startIndex: number, endIndex: number): ToolRunState {
   const { locale } = useI18n()
   const cache = useRef<null | { signature: string; tools: readonly ToolPart[]; value: ToolRunState }>(null)
+  const read = useRef<null | { parts: unknown; scope: string }>(null)
 
   return useAuiState(state => {
     const parts = state.message.parts
+    const scope = `${startIndex}:${endIndex}:${locale}:${state.message.id}:${selectMessageRunning(state)}`
+
+    // Selectors re-run several times per update; the parts are one array until one of them changes.
+    if (cache.current && read.current?.parts === parts && read.current.scope === scope) {
+      return cache.current.value
+    }
+
+    read.current = { parts, scope }
     const tools = parts.slice(Math.max(0, startIndex), endIndex + 1).filter(isToolCallPart)
     const timelineTools = tools as unknown as ToolPart[]
 
@@ -1514,28 +1516,6 @@ function ToolSteps({ children, paged }: PropsWithChildren<{ paged: boolean }>) {
   )
 }
 
-// The name the run splitter classifies a part by: connector and MCP calls are cards, and so is set_theme
-// reached through the tool_call bridge (a reloaded transcript). Keep only the visibility bit,
-// not the receipt text, in the selector key.
-const KEEP_KEY_SUFFIX = '\u0001keep'
-
-function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: ToolCallMessagePartProps['result']; toolName: string }): string {
-  const { args, result, toolName } = part
-  const card = connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
-    ? CONNECTION_CARD_KEY
-    : setThemeCall(toolName, args)
-      ? SET_THEME_TOOL
-      : toolName
-
-  return keepsWhenWorkFolded({ result, toolName: card }) ? `${card}${KEEP_KEY_SUFFIX}` : card
-}
-
-function toolGroupPart(key: string): { keep: boolean; toolName: string } {
-  const keep = key.endsWith(KEEP_KEY_SUFFIX)
-
-  return { keep, toolName: keep ? key.slice(0, -KEEP_KEY_SUFFIX.length) : key }
-}
-
 /**
  * A range of consecutive tool calls, split into the cards that must stay on
  * screen and the runs of activity between them.
@@ -1556,34 +1536,7 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const recordView = useContext(ToolRecordViewContext)
   const groupActivity = usePortalShell() && showToolActivity && !recordView
 
-  // Joined rather than returned as an array: assistant-ui compares selector
-  // results with `Object.is` and re-runs them on every store update, so a
-  // fresh array would re-render the whole group on every text delta.
-  const toolNameKey = useAuiState(state =>
-    state.message.parts
-      .slice(Math.max(0, startIndex), endIndex + 1)
-      .map((part, offset) => {
-        if (part.type !== 'tool-call') {
-          return ''
-        }
-        const key = toolGroupKey(part)
-        const { toolName } = toolGroupPart(key)
-        if (!groupActivity || isCardTool(toolName)) {
-          return key
-        }
-        // Never paint a success summary over a pending operation, warning or
-        // failure. The most recent live call stays visible between results.
-        if (selectMessageRunning(state) && startIndex + offset === state.message.parts.length - 1) {
-          return SINGLE_STEP
-        }
-        if (isSilentTool(toolName) || !completedSuccessfully(part)) {
-          return SINGLE_STEP
-        }
-
-        return key
-      })
-      .join('\u0000')
-  )
+  const toolNameKey = useToolGroupNames(startIndex, endIndex, groupActivity)
   const partKeys = useMemo(() => toolNameKey.split('\u0000').map(toolGroupPart), [toolNameKey])
 
   const items = useMemo(() => {
@@ -1595,6 +1548,16 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const messageId = useAuiState(state => state.message.id)
   const folded = useWorkFolded(messageId, startIndex)
   const history = useContext(ToolHistoryContext)
+  const tailOnly = useContext(FirstPaintTailContext)
+
+  const leftForBackfill = useAuiState(
+    state =>
+      tailOnly && !selectMessageRunning(state) && endIndex < firstPaintStart(state.message.parts, window.innerHeight)
+  )
+
+  if (leftForBackfill) {
+    return <span aria-hidden className="hidden" {...{ [FIRST_PAINT_REST]: '' }} />
+  }
 
   // A finished turn's work is one line above the answer; only what the user
   // asked for or decided on (an image, a consent card) stays out of it.

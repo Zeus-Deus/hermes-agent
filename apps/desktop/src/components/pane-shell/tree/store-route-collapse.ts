@@ -34,3 +34,6 @@ export function setPaneRouteCollapsed(paneId: string, collapsed: boolean) {
     $routeCollapsedPanes.set(next)
   }
 }
+
+/** True while the route shows something other than a chat (a page, or an overlay over one). */
+export const $chatOffRoute = atom(false)

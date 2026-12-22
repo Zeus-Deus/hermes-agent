@@ -158,6 +158,40 @@ describe('useRuntimeMessageRepository', () => {
     expect(feedToRepository(result.current).map(item => item.id)).toEqual(['user-1', 'committed-49-assistant'])
   })
 
+  it('keeps a finished tool call the same object while its reply streams, and replaces it when it changes', () => {
+    const call = (id: string, result?: string) =>
+      ({ type: 'tool-call', toolCallId: id, toolName: 'terminal', args: {}, argsText: '{}', result }) as ChatMessage['parts'][number]
+
+    const done = call('done', 'ok')
+    const running = call('running')
+
+    const reply = (body: string, ...parts: ChatMessage['parts']): ChatMessage => ({
+      id: 'a1',
+      role: 'assistant',
+      pending: true,
+      // The blank text is dropped by the conversion, so positions do not line up.
+      parts: [{ type: 'text', text: ' ' }, ...parts, { type: 'text', text: body }]
+    })
+
+    const { result, rerender } = renderHook(({ messages }) => useRuntimeMessageRepository(messages), {
+      initialProps: { messages: [reply('one', done, running)] }
+    })
+
+    const calls = () =>
+      (result.current.messages[0].message.content as readonly { type: string; result?: unknown }[]).filter(
+        part => part.type === 'tool-call'
+      )
+
+    const first = calls()
+    rerender({ messages: [reply('one two', done, running)] })
+    expect(calls()[0]).toBe(first[0])
+    expect(calls()[1]).toBe(first[1])
+
+    rerender({ messages: [reply('one two', done, call('running', 'finished'))] })
+    expect(calls()[0]).toBe(first[0])
+    expect(calls()[1]).toMatchObject({ result: 'finished', toolCallId: 'running' })
+  })
+
   it('leaves a toolCallId repeated across DIFFERENT non-folded messages untouched', () => {
     // anthropic_messages-mode providers (e.g. Kimi) number tool_use blocks per
     // API response — `terminal_0` legitimately recurs on every turn. The key

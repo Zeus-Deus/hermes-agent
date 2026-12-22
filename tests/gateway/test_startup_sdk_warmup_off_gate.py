@@ -48,3 +48,26 @@ def test_readiness_gate_opens_while_sdk_warmup_is_pending(monkeypatch):
     finally:
         release.set()
     assert order == ["required", "sdk"]
+
+
+def test_a_held_back_warmup_leaves_the_first_seconds_to_the_client_then_runs(monkeypatch):
+    """Desktop loads its chat list right after READY: the SDK import starts only after the hold."""
+    order: list[str] = []
+    real_sleep = asyncio.sleep
+
+    async def held(secs):
+        order.append(f"held {secs}")
+        await real_sleep(0)
+
+    monkeypatch.setattr(gateway_run, "_warm_turn_machinery_sync", lambda: order.append("required") or 1)
+    monkeypatch.setattr(process_bootstrap, "warm_openai_sdk", lambda: order.append("sdk"))
+    monkeypatch.setattr("gateway.run_startup.asyncio.sleep", held)
+
+    async def drive() -> None:
+        runner = _Runner()
+        runner._sdk_warmup_delay_secs = 5.0
+        await runner._warm_turn_prerequisites()
+        await runner._sdk_warmup_task
+
+    asyncio.run(drive())
+    assert order == ["required", "held 5.0", "sdk"]

@@ -180,6 +180,62 @@ describe('top-edge auto Show earlier', () => {
     expect(mountedGroups(container)).toBeGreaterThan(windowed)
   })
 
+  it('fetches an older page before the reader reaches the edge and holds their place when its rows commit late', async () => {
+    // The request resolves before React commits the page. Dropping the anchor in that gap moved the
+    // reader up by the page's whole height, onto the next edge, which fetched another page.
+    const all = heavyTranscript(12)
+    let publish!: (messages: ThreadMessage[]) => void
+
+    const expandWindow = vi.fn(async (beforePrepend?: () => void) => {
+      beforePrepend?.()
+      window.setTimeout(() => publish(all), 30)
+
+      return true
+    })
+
+    function PagedHarness() {
+      const [messages, setMessages] = useState(() => all.slice(8))
+      publish = setMessages
+      const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages, onNew: async () => {} })
+
+      return (
+        <AssistantRuntimeProvider runtime={runtime}>
+          <TranscriptWindowProvider value={{ olderAvailable: messages.length < all.length, expandWindow }}>
+            <Thread sessionKey="late-page" />
+          </TranscriptWindowProvider>
+        </AssistantRuntimeProvider>
+      )
+    }
+
+    const { container } = render(<PagedHarness />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    const before = await settledGroupCount(container)
+
+    const scrollTo = (top: number) => {
+      void act(() => viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -120 })))
+      viewport.scrollTop = top
+      void act(() => viewport.dispatchEvent(new Event('scroll')))
+    }
+
+    viewport.scrollTop = scrollHeightNow() - CLIENT_H
+    void act(() => viewport.dispatchEvent(new Event('scroll')))
+    // Leaves the bottom lock first, still further from the edge than the lead.
+    scrollTo(1300)
+    await settle(5)
+    expect(expandWindow).not.toHaveBeenCalled()
+    scrollTo(900)
+    const fromBottom = scrollHeightNow() - viewport.scrollTop
+
+    await act(async () => {
+      await new Promise<void>(resolve => window.setTimeout(resolve, 80))
+    })
+    await settledGroupCount(container)
+
+    expect(expandWindow).toHaveBeenCalledOnce()
+    expect(mountedGroups(container)).toBeGreaterThan(before)
+    expect(scrollHeightNow() - viewport.scrollTop).toBe(fromBottom)
+  })
+
   it('suppresses auto Show earlier while a timeline jump lands at the top edge', async () => {
     const expandWindow = vi.fn(async () => true)
     const runtimeMessages = heavyTranscript(4)
