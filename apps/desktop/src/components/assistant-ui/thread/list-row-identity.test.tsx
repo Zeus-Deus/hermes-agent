@@ -337,6 +337,25 @@ describe('transcript row identity', () => {
     expect(frame(stored).style.cssText).toBe(size)
   })
 
+  it('keeps completed work folded across a page boundary and honors an open log when its prompt arrives', async () => {
+    const messages = steeredTurn('stored', 'page-boundary')
+    const { container, rerender } = render(<Harness messages={messages.slice(1)} />)
+
+    await waitFor(() => expect(container.textContent).toContain('Cut by the steer page-boundary'))
+    expect(foldsOpen(container)).toEqual(['false', 'false'])
+    expect(container.textContent).not.toContain('First echo.')
+
+    fireEvent.click(workFoldToggle(container)!)
+    expect(container.textContent).toContain('First echo.')
+
+    rerender(<Harness messages={messages} />)
+    await waitFor(() => expect(container.textContent).toContain('run two echoes page-boundary'))
+    expect(foldsOpen(container)).toEqual(['true', 'false'])
+    expect(container.textContent).toContain('First echo.')
+    expect(container.textContent).toContain('Both echoes ran page-boundary')
+    fireEvent.click(workFoldToggle(container)!)
+  })
+
   it('keeps a settling turn mounted and its live reasoning open while its ids change', async () => {
     // Remounted at settle, the reasoning preview the reader watched snapped shut
     // above them and everything below jumped up.

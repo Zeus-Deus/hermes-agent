@@ -196,24 +196,24 @@
 
 /* ── The System popover's rows, under the machine card ──────────────────────────────────────── */
 
-:root[data-shell='portal'] [data-slot='portal-system-status'] {
+:root[data-shell='portal'] .portal-system-status {
   display: flex;
   flex-direction: column;
   gap: var(--portal-space-tight);
   padding: 0 0.75rem 0.75rem;
 }
 
-:root[data-shell='portal'] [data-slot='portal-system-status'] [data-slot='sidebar-status'] {
+:root[data-shell='portal'] .portal-system-status [data-slot='sidebar-status'] {
   gap: 0;
 }
 
-:root[data-shell='portal'] [data-slot='portal-system-status'] [data-slot='sidebar-status'] :is(button, a, div > div) {
+:root[data-shell='portal'] .portal-system-status [data-slot='sidebar-status'] :is(button, a, div > div) {
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-secondary);
   font-size: var(--portal-type-meta-size);
 }
 
-:root[data-shell='portal'] [data-slot='portal-system-status'] [data-slot='sidebar-status'] :is(button, a):hover {
+:root[data-shell='portal'] .portal-system-status [data-slot='sidebar-status'] :is(button, a):hover {
   background: var(--portal-raw-ink-4);
   color: var(--ui-text-primary);
 }

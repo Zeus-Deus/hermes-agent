@@ -61,6 +61,19 @@ it('a classic zone carries only main’s frame attributes and style', () => {
   expect(zoneFrameStyle({ ...style, portal: true })).toEqual({ '--zone-band-height': '0px' })
 })
 
+it('keeps the tab styling scope stable between chats without losing the exact active pane', () => {
+  const edges = { left: true, right: true, top: true }
+  const frame = (activeId: string) =>
+    zoneFrameAttrs({ active: undefined, activeId, edges, headerVisible: true, isEmpty: false, portal: true })
+
+  for (const id of ['session-tile:a', 'session-tile:b']) {
+    expect(frame(id)).toMatchObject({ 'data-zone-kind': 'session-tile', 'data-zone-pane': id })
+  }
+
+  expect(frame('workspace')).toMatchObject({ 'data-zone-kind': 'workspace' })
+  expect(frame('preview-tile:one')).toMatchObject({ 'data-zone-kind': 'preview-tile:one' })
+})
+
 it('a classic narrow overlay keeps main’s width style', () => {
   const input = { chatSidebar: false, overlayWidth: '16rem', side: 'right' as const, titlebarHeight: 40, wcOverlap: null }
 

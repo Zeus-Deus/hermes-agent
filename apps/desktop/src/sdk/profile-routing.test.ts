@@ -841,6 +841,26 @@ describe('profile-aware plugin session opens', () => {
     expect($gatewaySwapTarget.get()).toBeNull()
   })
 
+  it('tags a foreground resume only when the core open actually moved the main route', async () => {
+    const before = window.location.href
+    const route = { connectionId: 'local', mode: 'local' as const, profile: 'worker', targetProfile: 'worker' }
+    const options = { route, awaitHydration: true, forceResume: true, hydrationTimeoutMs: 1_000 }
+    vi.mocked(openSessionCore).mockImplementationOnce((id, navigate) => {
+      navigate(`/${id}`)
+      setMockAtom($selectedStoredSessionId, id)
+      setMockAtom($activeSessionId, 'open-runtime')
+    })
+
+    try {
+      await host.openSession('open-target', options)
+      expect(requestSessionResume).toHaveBeenCalledWith('open-target', route, { navigation: true })
+      await host.openSession('open-target', options)
+      expect(requestSessionResume).toHaveBeenLastCalledWith('open-target', route)
+    } finally {
+      window.history.replaceState(null, '', before)
+    }
+  })
+
   it('requests an explicit resume on a cold open where selection has not settled (#89206)', async () => {
     vi.mocked(openGatewayForProfile).mockImplementationOnce(async () => undefined)
 

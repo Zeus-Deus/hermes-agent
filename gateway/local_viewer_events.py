@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 # Attributes ``wire`` may overwrite on the cached agent for one local-viewer turn.
 _TURN_ATTRS = ("tool_gen_callback", "_print_fn", "thinking_callback", "reaction_callback", "reasoning_callback",
+               "tool_result_metadata_callback",
                *local_desktop_ui.CALLBACK_ATTRS)
 # Private key in ``wire``'s return value: the desktop window bridge registration ``restore`` releases.
 _DESKTOP_UI_TOKEN = "__desktop_ui_token__"
@@ -36,6 +37,8 @@ def wire(turn, agent) -> dict:
     previous = {name: getattr(agent, name, None) for name in _TURN_ATTRS}
     publish = turn._publish_execution
     agent.tool_gen_callback = lambda name: publish("tool.generating", {"name": str(name or "")})
+    agent.tool_result_metadata_callback = lambda call_id, name, args, result: _prepare_tool_metadata(
+        turn, call_id, name, args, result)
 
     def print_fn(*args, **kwargs):
         publish("agent.print", {"text": str(kwargs.get("sep", " ")).join(str(a) for a in args)})
@@ -191,6 +194,10 @@ def note_tool_start(turn, call_id, tool_name=None, args=None) -> None:
     writes, so the gateway owns the snapshot the classic CLI used to take in process."""
     key = str(call_id or "")
     turn.__dict__.setdefault("_local_tool_starts", {})[key] = time.monotonic()
+    # A failed append can suppress completion. Never let a provider's next
+    # occurrence of this id inherit that edit's snapshot or prepared diff.
+    turn.__dict__.get("_local_edit_previews", {}).pop(key, None)
+    turn.__dict__.get("_local_edit_snapshots", {}).pop(key, None)
     if tool_name is None:
         return
     try:
@@ -204,6 +211,28 @@ def note_tool_start(turn, call_id, tool_name=None, args=None) -> None:
         turn.__dict__.setdefault("_local_edit_snapshots", {})[key] = snapshot
 
 
+def _inline_diff(turn, key: str, tool_name, args, result) -> str | None:
+    snapshot = turn.__dict__.setdefault("_local_edit_snapshots", {}).pop(key, None)
+    rendered: list[str] = []
+    try:
+        from agent.display import render_edit_diff_with_delta
+        render_edit_diff_with_delta(tool_name, result, function_args=args if isinstance(args, dict) else {},
+                                    snapshot=snapshot, print_fn=rendered.append)
+    except Exception:  # health: allow BLE001 -- display-only preview, as main's CLI _on_tool_complete
+        logger.debug("Edit diff preview failed for %s", tool_name, exc_info=True)
+        rendered = []
+    return "\n".join(rendered) if rendered else None
+
+
+def _prepare_tool_metadata(turn, call_id, tool_name, args, result) -> dict:
+    """Persist the same preview that the post-flush event will show. A write's
+    result alone cannot reconstruct its before-state on a later session open."""
+    key = str(call_id or "")
+    diff = _inline_diff(turn, key, tool_name, args, result)
+    turn.__dict__.setdefault("_local_edit_previews", {})[key] = diff
+    return {"tool_result_metadata": {"inline_diff": diff}} if diff else {}
+
+
 def complete_fields(turn, call_id, tool_name=None, args=None, result=None, *, is_error=False) -> dict:
     """``duration_s``, ``inline_diff`` (the rendered edit diff main's CLI printed after a write,
     ``None`` when there is none), ``image_path`` (the local image the call produced or looked at,
@@ -214,16 +243,9 @@ def complete_fields(turn, call_id, tool_name=None, args=None, result=None, *, is
     fields = {"duration_s": (time.monotonic() - started) if started is not None else None}
     if tool_name is None:
         return fields
-    snapshot = turn.__dict__.setdefault("_local_edit_snapshots", {}).pop(key, None)
-    rendered: list[str] = []
-    try:
-        from agent.display import render_edit_diff_with_delta
-        render_edit_diff_with_delta(tool_name, result, function_args=args if isinstance(args, dict) else {},
-                                    snapshot=snapshot, print_fn=rendered.append)
-    except Exception:  # health: allow BLE001 -- display-only preview, as main's CLI _on_tool_complete
-        logger.debug("Edit diff preview failed for %s", tool_name, exc_info=True)
-        rendered = []
-    fields["inline_diff"] = "\n".join(rendered) if rendered else None
+    # Native runs can emit completion without the executor's append callback.
+    previews = turn.__dict__.get("_local_edit_previews", {})
+    fields["inline_diff"] = previews.pop(key) if key in previews else _inline_diff(turn, key, tool_name, args, result)
     from agent.terminal_image import tool_image_path
     fields["image_path"] = tool_image_path(tool_name, args, result, is_error=is_error)
     todo = todo_state(tool_name, result)

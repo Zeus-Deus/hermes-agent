@@ -198,6 +198,35 @@ describe('host.state.focusedSessionProfile', () => {
     session.$selectedStoredSessionId.set(null)
   })
 
+  it('notifies owner subscribers only when the focused connection or profile changes', async () => {
+    const { host, session } = await setup()
+    const owner = { connectionId: 'desk', profile: 'worker' }
+    session.setSessionOwnerHint('first', owner)
+    session.$selectedStoredSessionId.set('first')
+    const seen: unknown[] = []
+    const stop = host.state.focusedSessionOwner.subscribe(value => seen.push(value))
+
+    try {
+      // A plugin open records a hint, focuses the chat and confirms the hint
+      // again during resume. None of that changed the receiving agent.
+      session.setSessionOwnerHint('second', owner)
+      session.$selectedStoredSessionId.set('second')
+      session.setSessionOwnerHint('second', owner)
+      session.$sessions.set([...session.$sessions.get()])
+      expect(seen).toEqual([owner])
+
+      const remote = { connectionId: 'remote', profile: 'worker' }
+      session.setSessionOwnerHint('third', remote)
+      session.$selectedStoredSessionId.set('third')
+      session.setSessionOwnerHint('third', owner)
+      expect(seen).toEqual([owner, remote, null])
+    } finally {
+      stop()
+      session.$selectedStoredSessionId.set(null)
+      session._resetSessionOwnerHintsForTests({ storage: true })
+    }
+  })
+
   it('fails closed when duplicate stored or lineage ids resolve to different connections', async () => {
     const { host, session } = await setup()
 

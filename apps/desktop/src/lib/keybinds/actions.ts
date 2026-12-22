@@ -380,6 +380,10 @@ const ACTION_BY_ID = new Map(KEYBIND_ACTIONS.map(action => [action.id, action]))
 
 export const KEYBINDS_AREA = 'keybinds'
 
+// The registry caches each resolved area independently. A chat title replaces
+// its pane registration, not the shortcuts displayed on every tab and menu.
+export const $keybindContributions = computed($registryVersion, () => registry.getArea(KEYBINDS_AREA))
+
 /** Payload of a `keybinds` data contribution. */
 export interface KeybindContribution {
   id: string
@@ -465,10 +469,12 @@ export function allKeybindActions(contributions?: readonly Contribution[]): Keyb
 /** `allKeybindActions` as a store for a list that must stay live: it follows late plugin
  *  registrations and a runtime shell flip, which a memoized `allKeybindActions(contributions)`
  *  call (React Compiler keys it on `contributions` alone) would miss. */
-export const $offeredKeybindActions = computed([$registryVersion, $keybindAvailability], () => allKeybindActions())
+export const $offeredKeybindActions = computed([$keybindContributions, $keybindAvailability], contributions =>
+  allKeybindActions(contributions)
+)
 
-export function keybindAction(id: string): KeybindActionMeta | undefined {
-  return ACTION_BY_ID.get(id) ?? keybindActionCatalog().find(action => action.id === id)
+export function keybindAction(id: string, contributions?: readonly Contribution[]): KeybindActionMeta | undefined {
+  return ACTION_BY_ID.get(id) ?? keybindActionCatalog(contributions).find(action => action.id === id)
 }
 
 /** True when `combo` carries a modifier beyond Shift (mod, ctrl, or alt). */

@@ -1,15 +1,50 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { type GetTargetScrollTop, useStickToBottom } from 'use-stick-to-bottom'
 
+// Device-pixel rounding can leave the actual scrollTop just shy of the target.
+// Treat that remainder as settled instead of requesting the same scroll every frame.
+export const SCROLL_TARGET_EPSILON_PX = 0.5
+
+// use-stick-to-bottom pauses only while the mouse is down. Keep a transcript
+// selection pinned after mouse-up too, but never pin a composer caret (#115464).
+export function hasTranscriptTextSelection(scrollElement?: Element | null): boolean {
+  const selection = typeof document === 'undefined' ? null : document.getSelection()
+
+  if (!selection) {
+    return false
+  }
+
+  // Both ends can be outside (usually the composer). In that case skip
+  // isCollapsed and rangeCount, which can flush style during a pane switch.
+  const { anchorNode, focusNode } = selection
+
+  if (
+    scrollElement &&
+    !(anchorNode && scrollElement.contains(anchorNode)) &&
+    !(focusNode && scrollElement.contains(focusNode))
+  ) {
+    return false
+  }
+
+  return !selection.isCollapsed && selection.rangeCount > 0
+}
+
+export const resolveThreadScrollTarget: GetTargetScrollTop = (targetScrollTop, { scrollElement }) => {
+  if (hasTranscriptTextSelection(scrollElement)) {
+    return scrollElement.scrollTop
+  }
+
+  const currentScrollTop = scrollElement.scrollTop
+  const remaining = targetScrollTop - currentScrollTop
+
+  return remaining >= 0 && remaining <= SCROLL_TARGET_EPSILON_PX ? currentScrollTop : targetScrollTop
+}
+
 // The stick library also reports “at bottom” within 70px and re-locks on
 // shrink. Neither means a reader has returned to the end. Gate its target
 // synchronously (including pending animation frames), and publish the same
 // decision to the jump button, paging and scrollback release.
-export function useReaderHold(
-  historical: boolean,
-  resolve: GetTargetScrollTop,
-  hasTranscriptTextSelection: (el: HTMLElement | null) => boolean
-) {
+export function useReaderHold(historical: boolean) {
   const [reading, setReading] = useState(false)
   const history = useRef(historical)
   history.current = historical
@@ -33,9 +68,9 @@ export function useReaderHold(
       if (history.current || hold.active) {
         return context.scrollElement.scrollTop
       }
-      return resolve(target, context)
+      return resolveThreadScrollTarget(target, context)
     },
-    [hold, resolve]
+    [hold]
   )
 
   // use-stick-to-bottom owns scrollTop (single writer): follow while locked,
@@ -58,7 +93,7 @@ export function useReaderHold(
 
       return scrollToBottom(...args)
     },
-    [hasTranscriptTextSelection, hold, scrollRef, scrollToBottom]
+    [hold, scrollRef, scrollToBottom]
   )
 
   return { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting }

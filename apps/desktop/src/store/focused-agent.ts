@@ -38,6 +38,19 @@ export interface FocusedAgentOwner {
   profile: string
 }
 
+// Session opens and list refreshes can publish several hints for the same
+// agent. Re-evaluate the evidence each time, but don't wake every plugin
+// subscribed to the owner unless its actual routing fields changed.
+let lastOwner: FocusedAgentOwner | undefined
+
+function stableOwner(owner: FocusedAgentOwner): FocusedAgentOwner {
+  if (lastOwner?.connectionId !== owner.connectionId || lastOwner.profile !== owner.profile) {
+    lastOwner = Object.freeze(owner)
+  }
+
+  return lastOwner
+}
+
 /**
  * Connection-qualified owner of the focused chat. Recomputes when an owner hint lands
  * (`$sessionOwnerHintsVersion`): a chat opened from another agent's card is focused before its
@@ -66,13 +79,13 @@ export const $focusedAgentOwner = computed(
     connection
   ): FocusedAgentOwner | null => {
     if (!focused) {
-      return draftOwner(pinned, activeProfile, connection)
+      return stableOwner(draftOwner(pinned, activeProfile, connection))
     }
 
     const hints = getSessionOwnerHints(focused)
 
     if (hints.length === 1) {
-      return { connectionId: hints[0].connectionId, profile: normalizeProfileKey(hints[0].profile) }
+      return stableOwner({ connectionId: hints[0].connectionId, profile: normalizeProfileKey(hints[0].profile) })
     }
 
     if (hints.length > 1) {
@@ -90,7 +103,7 @@ export const $focusedAgentOwner = computed(
       }
     }
 
-    return owners.size === 1 ? [...owners.values()][0] : null
+    return owners.size === 1 ? stableOwner([...owners.values()][0]) : null
   }
 )
 

@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { Profiler, type ReactNode } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { registerFloatingComposer } from '@/app/chat/composer/floating-target'
@@ -144,6 +144,37 @@ describe('ZoomableImage lightbox', () => {
     expect(percentageText()).toBe('80%')
   })
 
+  it.each(['zoom', 'save'])('dismisses on the first backdrop click after a %s press', async control => {
+    await renderImage()
+    await openLightbox()
+    // Radix installs its document pointer listener on the next task.
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 0))
+    })
+
+    const dialog = screen.getByRole('dialog')
+    const stage = lightboxImg().parentElement!
+    const capture = vi.fn()
+    stage.setPointerCapture = capture
+    const button = within(dialog).getByRole('button', { name: control === 'zoom' ? /zoom in/i : /save|download/i })
+    fireEvent.pointerDown(button, { button: 0, pointerId: 1 })
+    if (control === 'zoom') {
+      fireEvent.pointerUp(button, { button: 0, pointerId: 1 })
+      fireEvent.click(button)
+      expect(percentageText()).toBe('125%')
+    } else {
+      fireEvent.pointerCancel(button, { pointerId: 1 })
+    }
+    expect(capture).not.toHaveBeenCalled()
+    expect(screen.getByRole('dialog')).toBe(dialog)
+
+    const backdrop = globalThis.document.querySelector<HTMLElement>('.media-lightbox-overlay')!
+    fireEvent.pointerDown(backdrop, { button: 0, pointerId: 2 })
+    fireEvent.pointerUp(backdrop, { button: 0, pointerId: 2 })
+    fireEvent.click(backdrop)
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
   it('pans after zoom but does not close the lightbox', async () => {
     await renderImage()
     await openLightbox()
@@ -267,6 +298,24 @@ describe('ZoomableImage gallery', () => {
   })
 
   const shown = () => (within(screen.getByRole('dialog')).getByRole('img') as HTMLImageElement).src
+
+  it('opens the chosen full-size image without repainting unrelated thumbnails', async () => {
+    const repaint = vi.fn()
+    await renderWithI18n(
+      <>
+        <ZoomableImage alt="first" src="https://e.x/thumb.png" zoomSrc={SRC} />
+        <Profiler id="other" onRender={repaint}>
+          <ZoomableImage alt="other" src="https://e.x/other.png" />
+        </Profiler>
+      </>
+    )
+    repaint.mockClear()
+    await act(async () => {
+      fireEvent.click(screen.getByAltText('first').closest('button')!)
+    })
+    expect(shown()).toBe(SRC)
+    expect(repaint).not.toHaveBeenCalled()
+  })
 
   // The viewer owns the sideways arrows while open: a key it uses (or ignores
   // at the gallery's end, or with no gallery) never reaches the page or dialog

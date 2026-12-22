@@ -173,8 +173,10 @@ export function useStatusBinding(sessionId: null | string): StatusBinding {
 
     return Boolean(active?.sameRuntime && active.inLineage)
   })
+  // An overlay with no selected chat (e.g. Settings) has no durable target
+  // to contradict its runtime. New Chat explicitly rejects it above.
   const bound =
-    selectedContinuation || (runtimeBelongsToRoute && (!boundStoredId || sameStoredConversation || sameVisitRuntime))
+    selectedContinuation || (runtimeBelongsToRoute && (!durableId || !boundStoredId || sameStoredConversation || sameVisitRuntime))
   const id = useStatusRuntime(bound ? sessionId : null, routedId, search)
   const actionSessionId = bound ? id : null
   const previewTodos = useStoreSelector($todosBySession, map => Boolean(!bound && id && todoListActive(map[id] ?? [])))

@@ -372,14 +372,19 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
 
   const tabsSignature = tabs.map(tab => `${tab.id}\0${tab.label}\0${tab.meta ?? ''}`).join('\n')
 
+  // The underline's CSS border is already correct on first paint. Observe
+  // the new tab set instead of forcing the entire incoming page to lay out
+  // in the mount commit. Re-observe on selection even if the host didn't resize.
   useLayoutEffect(() => {
-    measure()
-  }, [measure, tabsSignature, value, visible.length])
+    if (variant !== 'underline') {
+      return
+    }
 
-  useEffect(() => {
     const target = containerRef.current?.parentElement ?? containerRef.current
 
     if (!target || typeof ResizeObserver === 'undefined') {
+      measure()
+
       return
     }
 
@@ -387,7 +392,7 @@ export function PageTabs({ label, onChange, tabs, value, variant = 'underline' }
     observer.observe(target)
 
     return () => observer.disconnect()
-  }, [measure])
+  }, [measure, tabsSignature, value, variant, visible.length])
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.metaKey || event.ctrlKey || event.altKey) {
       return

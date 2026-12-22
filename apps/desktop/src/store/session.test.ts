@@ -29,6 +29,7 @@ import {
   $freshDraftKey,
   $messagingSessions,
   $selectedStoredSessionId,
+  $sessionOwnerHintsVersion,
   $sessions,
   $unreadFinishedSessionIds,
   _resetLegacyDiscardForTests,
@@ -192,6 +193,35 @@ describe('session owner hints', () => {
     expect(getSessionOwnerHint('same-session', sourceA)).toEqual(sourceA)
     expect(getSessionOwnerHint('same-session', sourceB)).toEqual(sourceB)
     expect(getSessionOwnerHint('same-session')).toBeUndefined()
+  })
+
+  it('skips duplicate open/resume hints but signals a real change to the same route', () => {
+    const route = { connectionId: 'desk', mode: 'remote' as const, profile: 'worker' }
+    const changed = vi.fn()
+    const stop = $sessionOwnerHintsVersion.listen(changed)
+
+    try {
+      setSessionOwnerHint('working', route)
+      setSessionOwnerHint('working', { ...route, profile: ' worker ' })
+      expect(changed).toHaveBeenCalledTimes(1)
+
+      setSessionOwnerHint('working', { ...route, targetProfile: 'backend-worker' })
+      expect(changed).toHaveBeenCalledTimes(2)
+      expect(getSessionOwnerHint('working')?.targetProfile).toBe('backend-worker')
+      const local = { ...route, mode: 'local' as const, targetProfile: 'backend-worker' }
+      setSessionOwnerHint('working', local)
+      expect(getSessionOwnerHint('working')).toEqual(local)
+      expect(changed).toHaveBeenCalledTimes(3)
+
+      const other = { ...route, connectionId: 'other' }
+      setSessionOwnerHint('working', other)
+      setSessionOwnerHint('working', local)
+      _resetSessionOwnerHintsForTests()
+      hydrateSessionOwnerHints()
+      expect(getSessionOwnerHints('working')).toEqual([other, local])
+    } finally {
+      stop()
+    }
   })
 
   it('bounds owner hints and evicts the oldest scoped identity', () => {

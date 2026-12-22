@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { toChatMessages } from './chat-messages'
+import { toChatMessages, upsertToolPart } from './chat-messages'
 import {
   latestSessionTodos,
   latestSessionTodoSnapshot,
@@ -135,6 +135,36 @@ describe('latestSessionTodoSnapshot', () => {
 })
 
 describe('latestSessionTodos', () => {
+  it('keeps the full live checklist separate from a merge call through progress and completion', () => {
+    const todos = [
+      { content: 'Build', id: 'a', status: 'completed' },
+      { content: 'Verify', id: 'b', status: 'in_progress' }
+    ]
+    const args = { merge: true, todos: [todos[1]] }
+    const call = { name: 'todo_list', tool_id: 'merge' }
+    const start = upsertToolPart([], { ...call, args, todos }, 'running')
+    const progress = upsertToolPart(start, { ...call, preview: 'Verifying' }, 'running')
+    const complete = upsertToolPart(progress, call, 'complete')
+
+    for (const parts of [start, progress, complete]) {
+      expect(latestSessionTodos([{ parts }])).toEqual(todos)
+      expect(parts[0]).toMatchObject({ args })
+    }
+    const refreshed = upsertToolPart(start, { ...call, todos: [] }, 'running')
+    expect(latestSessionTodos([{ parts: refreshed }])).toEqual([])
+    expect(refreshed[0]).toMatchObject({ args })
+
+    const cleared = upsertToolPart(progress, { ...call, result: { todos: [] } }, 'complete')
+    expect(cleared).toHaveLength(1)
+    expect(latestSessionTodos([{ parts: cleared }])).toEqual([])
+    // The local gateway sends the submitted patch at start and adds the
+    // complete list only on completion.
+    const localStart = upsertToolPart([], { ...call, args }, 'running')
+    const localEnd = upsertToolPart(localStart, { ...call, todos }, 'complete')
+    expect(localEnd).toMatchObject([{ args, toolResultMetadata: { todos } }])
+    expect(latestSessionTodos([{ parts: localEnd }])).toEqual(todos)
+  })
+
   const todoPart = (todos: unknown, extra: Record<string, unknown> = {}) => ({
     type: 'tool-call',
     toolCallId: 't1',

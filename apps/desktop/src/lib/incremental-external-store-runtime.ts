@@ -88,7 +88,7 @@ export function syncRepositoryIncrementally(
   // A thread switch swaps in a fully-DISJOINT transcript (no id carries over).
   // Reconciling two unrelated trees in place — grafting the new chain onto the
   // old one, then pruning — can strand a stale head/branch, so there's nothing
-  // to preserve: clear the tree first (leaves→root), then rebuild clean.
+  // to preserve. Clear it in bulk instead of promoting a new head per deletion.
   const incomingIds = new Set(incoming.map(({ message }) => message.id))
   const disjoint = existing.length > 0 && !existing.some(({ message }) => incomingIds.has(message.id))
 
@@ -104,18 +104,18 @@ export function syncRepositoryIncrementally(
   }
 
   if (disjoint) {
-    for (const { message } of [...existing].reverse()) {
-      repository.deleteMessage(message.id)
-    }
+    repository.clear()
   }
 
   for (const { message, parentId } of incoming) {
     repository.addOrUpdateMessage(parentId, message)
   }
 
-  for (const { message } of repository.export().messages) {
-    if (!incomingIds.has(message.id)) {
-      repository.deleteMessage(message.id)
+  if (!disjoint) {
+    for (const { message } of existing) {
+      if (!incomingIds.has(message.id)) {
+        repository.deleteMessage(message.id)
+      }
     }
   }
 

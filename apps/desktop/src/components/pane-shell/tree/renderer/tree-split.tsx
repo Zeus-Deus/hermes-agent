@@ -21,7 +21,6 @@ import {
 } from 'react'
 
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
-import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
 import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
@@ -73,6 +72,7 @@ import {
   type TrackContext
 } from './track-model'
 import { TreeNode } from './tree-node'
+import { usePaneIndex } from './use-pane-index'
 
 /** Only the root row owns sidebar visibility; deeper splits never read a side toggle. */
 const noCollapsedSides = atom<ReadonlySet<TreeSide>>(new Set())
@@ -138,14 +138,15 @@ export function TreeSplit({
   rightEdge?: boolean
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const panes = useContributions('panes')
+  const subtreeIds = useMemo(() => allPaneIds(node), [node])
+  const panes = usePaneIndex(subtreeIds)
   const hiddenPanes = useStore($hiddenTreePanes)
   const routeCollapsed = useStore($routeCollapsedPanes)
   const narrow = useStore($narrowViewport)
   // Scoped to THIS subtree's panes: a sash drag writes size overrides on every
   // pointermove, but only the splits whose subtree actually resized should
   // re-render — not every split in the tree.
-  const overrides = useSubtreeOverrides(useMemo(() => allPaneIds(node), [node]))
+  const overrides = useSubtreeOverrides(subtreeIds)
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
   const horizontal = node.orientation === 'row'
@@ -175,7 +176,7 @@ export function TreeSplit({
   // runtime plugin's pane collapses until the plugin loads, then appears; no
   // placeholder flash — when a chrome toggle hides it, or when the viewport
   // is narrow and the pane is collapsible (edge overlay instead).
-  const paneFor = (id: string) => panes.find(p => p.id === id)
+  const paneFor = (id: string) => panes.get(id)
 
   // Layout-edit mode (in Advanced) forces toggle-hidden panes (terminal off,
   // review/preview closed) visible so they're rearrangeable — only truly-absent

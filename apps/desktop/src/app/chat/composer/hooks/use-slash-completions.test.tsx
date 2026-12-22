@@ -3,6 +3,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/hermes'
+import { desktopCatalogAdvertises, rememberDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
 
@@ -74,9 +75,28 @@ async function completions(api: { search: (query: string) => readonly Unstable_T
 afterEach(() => {
   cleanup()
   queryClient.clear()
+  rememberDesktopCommandsCatalog(undefined)
 })
 
 describe('useSlashCompletions', () => {
+  it('warms command metadata without walking the suggestion rows until slash opens', async () => {
+    const categories = vi.fn(() => CATALOG.categories)
+    const request = vi.fn().mockResolvedValue({
+      ...CATALOG,
+      canon: { '/survey': '/survey' },
+      get categories() {
+        return categories()
+      }
+    })
+    const api = harness({ request } as unknown as HermesGateway)
+
+    await vi.waitFor(() => expect(desktopCatalogAdvertises('/survey')).toBe(true))
+    expect(categories).not.toHaveBeenCalled()
+    expect(commandsOf(await completions(api, ''))).toContain('/new')
+    expect(categories).toHaveBeenCalled()
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
   it('serves the bare-slash catalog from cache instead of re-requesting it', async () => {
     const request = vi.fn().mockResolvedValue(CATALOG)
     const api = harness({ request } as unknown as HermesGateway)

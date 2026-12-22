@@ -14,7 +14,7 @@ const composerFillTransition = 'transition-[background-color] duration-150 ease-
 export const composerInputSurface = cn(composerFill, composerFillTransition)
 // The `-z-10` paint layer behind the editable surface; hydrated and fallback composers share it.
 export const composerInputBacking = cn(
-  'pointer-events-none absolute inset-0 -z-10 rounded-[inherit]',
+  'composer-input-backing pointer-events-none absolute inset-0 -z-10 rounded-[inherit]',
   composerInputSurface
 )
 

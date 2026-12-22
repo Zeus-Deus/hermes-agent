@@ -6,10 +6,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { getLatestSessionMessages } from '@/hermes'
 import { resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
-import { $activeGatewayProfile } from '@/store/profile'
+import { setPrimaryGateway, setPrimaryGatewayConnectionId } from '@/store/gateway'
+import { $activeGatewayProfile, $showAllProfiles } from '@/store/profile'
 import {
+  $activeSessionId,
   $currentModel,
   $currentProvider,
+  $messages,
+  $sessions,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
   setAwaitingResponse,
@@ -26,6 +30,7 @@ import { deferred } from '../../../test/deferred'
 import { useMessageStream } from './use-message-stream'
 import { useModelControls } from './use-model-controls'
 import { useSessionActions } from './use-session-actions'
+import { createPersistedDisplayTranscriptProvenance } from './use-session-actions/transcript-provenance'
 import { useSessionStateCache } from './use-session-state-cache'
 
 vi.mock('@/hermes', async original => ({
@@ -164,6 +169,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setPrimaryGateway(null)
+  setPrimaryGatewayConnectionId(null)
+  $showAllProfiles.set(false)
   setSessionTileDelegate(null as unknown as SessionTileDelegate)
   clearAllSessionStates()
   resetInFlightTurnJournalStateForTests()
@@ -173,6 +181,48 @@ afterEach(() => {
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)
   vi.restoreAllMocks()
+})
+
+it.each([true, false])('joins a live switch to its first paint only with proven history (proven: %s)', async proven => {
+  const owner = { connectionId: 'local', profile: 'default' }
+  const activate = deferred<SessionResumeResult>()
+  const request = vi.fn(() => activate.promise)
+  setPrimaryGateway({ connectionState: 'open', request } as never)
+  setPrimaryGatewayConnectionId(owner.connectionId, 'local')
+  $showAllProfiles.set(true)
+  setSessions($sessions.get().map(row => ({ ...row, connection_id: owner.connectionId, profile: owner.profile })))
+  const { hook } = mount(activate.promise)
+  act(() => {
+    hook.result.current.cache.updateSessionState(runtimeId, state => ({
+      ...state,
+      busy: true,
+      messages: [{ id: 'answer', role: 'assistant', parts: [{ type: 'text', text: 'Live result' }] }],
+      owner,
+      transcriptProvenance: proven
+        ? createPersistedDisplayTranscriptProvenance({ lineageRootId: null, scope: owner, storedSessionId: storedId })
+        : undefined
+    }))
+  })
+
+  let pending!: Promise<void>
+  act(() => {
+    pending = hook.result.current.actions.resumeSession(storedId, true, owner)
+  })
+  // The runtime supplies the live Tasks tray. Painting just the rows here
+  // and attaching later collapses and re-expands the dock on two frames.
+  expect($activeSessionId.get()).toBe(proven ? runtimeId : null)
+  expect($messages.get().map(row => row.id)).toEqual(proven ? ['answer'] : [])
+  await waitFor(() =>
+    expect(request).toHaveBeenCalledWith('session.activate', expect.objectContaining({ session_id: runtimeId }))
+  )
+  act(() => hook.result.current.stream.handleGatewayEvent(sessionInfo(X, 7)))
+  await act(async () => {
+    activate.resolve(activateSnapshot(A, 5))
+    await pending
+  })
+  expect($activeSessionId.get()).toBe(runtimeId)
+  expect(cachedState(hook)).toMatchObject({ ...X, modelRevision: 7 })
+  expect(getLatestSessionMessages).toHaveBeenCalled()
 })
 
 it('keeps a newer model revision when the warm activate snapshot that lands after it is older', async () => {

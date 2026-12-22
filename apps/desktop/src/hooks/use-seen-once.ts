@@ -178,7 +178,27 @@ export function useSeenOnce(
 
     const root = rootSelector ? node.closest(rootSelector) : null
 
-    return observeVisibility(node, root, rootMargin, () => setSeen(true))
+    // Swapping the plain text for token spans destroys a range in that
+    // text. Only listen while this particular block is being selected.
+    const doc = node.ownerDocument
+    const reveal = () => {
+      const selection = doc.getSelection()
+
+      if (selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(node)) {
+        doc.addEventListener('selectionchange', reveal)
+
+        return
+      }
+
+      doc.removeEventListener('selectionchange', reveal)
+      setSeen(true)
+    }
+    const unobserve = observeVisibility(node, root, rootMargin, reveal)
+
+    return () => {
+      doc.removeEventListener('selectionchange', reveal)
+      unobserve()
+    }
   }, [enabled, ref, rootMargin, rootSelector, seen])
 
   return seen

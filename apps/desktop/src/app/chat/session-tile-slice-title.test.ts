@@ -54,6 +54,38 @@ describe('tileStoredRow resolves across every sidebar slice', () => {
     expect(tileStoredRow(STORED)?.title).toBe(TITLE)
   })
 
+  it('resolves all tab captions without rescanning the same session page for each tab', () => {
+    let reads = 0
+    const page = Array.from({ length: 64 }, (_, n) => ({
+      ...row(),
+      get id() {
+        reads++
+
+        return `chat-${n}`
+      }
+    }))
+    $sessions.set(page)
+    const before = reads
+
+    for (let i = 0; i < page.length; i++) {
+      expect(tileStoredRow(`chat-${i}`)).toBe(page[i])
+    }
+
+    expect(reads - before).toBeLessThanOrEqual(page.length * 2)
+  })
+
+  it('keeps the first matching lineage, then falls back when that slice changes', () => {
+    const tip = row({ _lineage_ids: ['root', STORED, 'tip'], _lineage_root_id: 'root', id: 'tip' })
+    const older = row({ title: 'stale' })
+    $messagingSessions.set([older])
+    $sessions.set([tip])
+    expect(tileStoredRow(STORED)).toBe(tip)
+    expect(tileStoredRow('root')).toBe(tip)
+    $sessions.set([])
+    expect(tileStoredRow(STORED)).toBe(older)
+    expect(tileStoredRow('root')).toBeUndefined()
+  })
+
   it('resolves a telegram row listed only in the messaging slice', () => {
     $messagingSessions.set([row()])
 

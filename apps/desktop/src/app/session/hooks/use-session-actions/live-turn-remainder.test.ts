@@ -1,16 +1,110 @@
 import { expect, it } from 'vitest'
 
 import { type ChatMessage, chatMessageText, toChatMessages } from '@/lib/chat-messages'
+import { upsertToolPart } from '@/lib/chat-messages/tool-parts'
 import type { SessionMessage, SessionResumeResult } from '@/types/hermes'
 
 import { mergeLiveAssistantRun } from './live-turn-remainder'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
+import { reconcileAuthoritativeMessages } from './resume-reconcile'
+import { preserveEquivalentTranscript } from './utils'
 
 const assistant = (id: string, text: string, extra: Partial<ChatMessage> = {}): ChatMessage => ({
   id,
   role: 'assistant',
   parts: [{ type: 'text', text }],
   ...extra
+})
+
+it('publishes a newly hydrated edit preview, but reuses an unchanged preview on the next visit', () => {
+  const tool = {
+    type: 'tool-call' as const,
+    toolCallId: 'edit',
+    toolName: 'write_file',
+    args: {},
+    argsText: '{}',
+    result: { bytes_written: 5 }
+  }
+  const page = (diff?: string) => [
+    assistant('a', '', { parts: [{ ...tool, toolResultMetadata: { inline_diff: diff } }] })
+  ]
+  const preview = page('+notes')
+
+  expect(preserveEquivalentTranscript(page(), preview)).toBe(preview)
+  expect(preserveEquivalentTranscript(page('-notes'), preview)).toBe(preview)
+  expect(preserveEquivalentTranscript(preview, page('+notes'))).toBe(preview)
+})
+
+it('keeps only the live suffix when a warm resume omits inflight but history already has both edits', () => {
+  const prompt = 'Update the files'
+  const ids = ['edit-a', 'edit-b']
+  const pending = { id: 'publish', content: 'Publish', status: 'pending' }
+  const active = { id: 'check', content: 'Check the files', status: 'in_progress' }
+  // The gateway moves an active task ahead of a pending placeholder in its
+  // result, not in the tool arguments saved with this assistant occurrence.
+  const args = { todos: [pending, active] }
+  const todos = [active, pending]
+  const rows: SessionMessage[] = [
+    { id: 1, role: 'user', content: prompt },
+    {
+      id: 2,
+      role: 'assistant',
+      content: '',
+      tool_calls: [{ id: 'plan', type: 'function', function: { name: 'todo_list', arguments: JSON.stringify(args) } }]
+    },
+    { id: 3, role: 'tool', tool_call_id: 'plan', name: 'todo_list', content: JSON.stringify({ todos }) },
+    {
+      id: 4,
+      role: 'assistant',
+      content: 'Editing.',
+      tool_calls: ids.map(id => ({ id, type: 'function', function: { name: 'write_file', arguments: '{}' } }))
+    },
+    ...ids.map((id, i) => ({
+      id: 5 + i,
+      role: 'tool' as const,
+      tool_call_id: id,
+      name: 'write_file',
+      content: '{}',
+      display_metadata: { tool_result_metadata: { inline_diff: `+${id}` } }
+    }))
+  ]
+  const edits = ids.map(toolCallId => ({
+    type: 'tool-call' as const,
+    toolCallId,
+    toolName: 'write_file',
+    args: {},
+    argsText: '{}',
+    result: '{}'
+  }))
+  const tail = assistant('assistant-stream-live', '', {
+    pending: true,
+    parts: [...edits, { type: 'text', text: 'Still running.' }]
+  })
+  const user: ChatMessage = { id: 'user-local', role: 'user', parts: [{ type: 'text', text: prompt }] }
+  const plan = upsertToolPart(
+    [],
+    { name: 'todo_list', tool_id: 'plan', args, context: 'Tasks', todos, result: JSON.stringify({ todos }) },
+    'complete'
+  )
+  const previous = [user, assistant('plan', '', { parts: plan }), assistant('assistant-interim', 'Editing.'), tail]
+  let next = previous
+
+  for (let visit = 0; visit < 3; visit++) {
+    next = reconcileAuthoritativeMessages(rows, next, { session_id: 'runtime' })
+    const calls = next.flatMap(message => message.parts.filter(part => part.type === 'tool-call'))
+    expect(calls.map(call => call.toolCallId)).toEqual(['plan', ...ids])
+    expect(calls.slice(1).map(call => call.toolResultMetadata?.inline_diff)).toEqual(['+edit-a', '+edit-b'])
+    expect(next.at(-1)).toMatchObject({ id: tail.id, pending: true, parts: [{ type: 'text', text: 'Still running.' }] })
+  }
+
+  // Matching prose and even matching tool ids can belong to a newer turn.
+  const newer = [{ ...user, rowId: 10 }, ...previous.slice(1)]
+  expect(reconcilePersistedLiveTurn(toChatMessages(rows), newer, rows, { session_id: 'runtime' })).toBeNull()
+
+  // An optimistic prompt does not yet have a row id to disambiguate a retry.
+  const otherEdit = { ...edits[0], args: { path: 'other.py' }, argsText: '{"path":"other.py"}' }
+  const retry = [...previous.slice(0, -1), { ...tail, parts: [otherEdit, ...tail.parts.slice(1)] }]
+  expect(reconcilePersistedLiveTurn(toChatMessages(rows), retry, rows, { session_id: 'runtime' })).toBeNull()
 })
 
 it('extends one response across arbitrary chunk cuts without changing its tool or text occurrences', () => {

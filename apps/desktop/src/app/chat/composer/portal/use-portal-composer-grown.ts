@@ -187,6 +187,14 @@ export function usePortalComposerGrown(
     }
 
     const measureSingleRow = (text: string, fromResize: boolean) => {
+      // Replacing an empty editor's placeholder during a session handoff
+      // cannot wrap text. Resize still owns the width latch for the next edit.
+      if (!fromResize && !text.trim()) {
+        resetSnapshot()
+
+        return
+      }
+
       // Single-row mode: coalesce duplicate MutationObserver + input callbacks for the same edit.
       const currentClientWidth = editor.clientWidth
       const currentScrollHeight = editor.scrollHeight

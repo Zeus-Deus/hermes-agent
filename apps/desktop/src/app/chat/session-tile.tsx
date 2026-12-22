@@ -17,7 +17,7 @@
 import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { atom, computed, type ReadableAtom } from 'nanostores'
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 
 import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
@@ -275,10 +275,7 @@ export function sessionTileContent(
  *  from, computed from this session's slice of `$sessionStates`. *$heldRuntimeId*
  *  is the last binding this pane painted, used while a fresh resume is in flight. */
 function buildTileView(storedSessionId: string, $heldRuntimeId: ReadableAtom<null | string>): SessionView {
-  const $boundRuntimeId = computed(
-    $sessionTiles,
-    tiles => tiles.find(t => t.storedSessionId === storedSessionId)?.runtimeId ?? null
-  )
+  const $boundRuntimeId = computed($tilesById, tiles => tiles.get(storedSessionId)?.runtimeId ?? null)
   const $runtimeId = computed(
     [$boundRuntimeId, $heldRuntimeId],
     (boundRuntimeId, heldRuntimeId) => boundRuntimeId ?? heldRuntimeId
@@ -337,7 +334,9 @@ export function toggleTilePin(storedSessionId: string): void {
   }
 }
 
-function TileChat({
+// Delegate and pane placement changes wake SessionTilePane. Do not rebuild
+// every mounted tile's composer callbacks when its binding is unchanged.
+const TileChat = memo(function TileChat({
   resumeError,
   runtimeId,
   storedSessionId,
@@ -385,7 +384,7 @@ function TileChat({
   const gatewayOpen = useStore($gatewayState) === 'open'
 
   // One attachment set + focus key per tile, stable for the tile's lifetime.
-  const attachments = useRef(createComposerAttachmentScope()).current
+  const [attachments] = useState(createComposerAttachmentScope)
 
   const scope = useMemo<ComposerScope>(
     () => ({
@@ -557,7 +556,7 @@ function TileChat({
       </ComposerScopeProvider>
     </SessionViewProvider>
   )
-}
+})
 
 /** The tile twin of useResumeStallReattach: a tile whose resume neither binds
  *  nor fails while its own machine is open re-attaches on a fresh request
@@ -833,7 +832,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
         // retried by the user, but must never be deleted on an inconclusive
         // reconnect-time lookup.
         const durableSession = await resolveStoredSession(storedSessionId, ownerRoute).catch(() => undefined)
-        const current = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+        const current = $tilesById.get().get(storedSessionId)
         const identityChanged = tileBackendIdentityChanged(ownerRoute?.connectionId, $connection.get())
 
         const error = sessionTileResumeFailure(
@@ -928,6 +927,47 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
 // Tile -> pane contribution sync (call once from the app root).
 // ---------------------------------------------------------------------------
 
+// Tabs ask for a title, menu, lead and drag payload against the same immutable
+// slices. Index once per change, preserving the first match (including a
+// lineage alias) and the existing recents → cron → messaging → stub priority.
+function indexTileRows(rows: readonly SessionInfo[]) {
+  const index = new Map<string, SessionInfo>()
+
+  for (const row of rows) {
+    for (const id of [row.id, row._lineage_root_id, ...(row._lineage_ids ?? [])]) {
+      if (id && !index.has(id)) {
+        index.set(id, row)
+      }
+    }
+  }
+
+  return index
+}
+
+const $sidebarTileRows = computed([$sessions, $cronSessions, $messagingSessions, $unlistedSessionOwnerRows], () =>
+  indexTileRows(ownerLookupSessionRows())
+)
+const $projectTileRows = computed($projectTree, projects =>
+  indexTileRows(
+    projects.flatMap(p => [
+      ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
+      ...(p.previewSessions ?? []),
+      ...(p.shelfSessions ?? [])
+    ])
+  )
+)
+const $tilesById = computed($sessionTiles, tiles => {
+  const index = new Map<string, SessionTile>()
+
+  for (const tile of tiles) {
+    if (!index.has(tile.storedSessionId)) {
+      index.set(tile.storedSessionId, tile)
+    }
+  }
+
+  return index
+})
+
 /** Resolve a tile's stored row: every loaded sidebar slice first, then the
  *  project tree. A session opened as a tab from a project group is often older
  *  than the paginated recents page, so it has no `$sessions` row at all until
@@ -941,19 +981,7 @@ export function SessionTilePane({ storedSessionId }: { storedSessionId: string }
  *  "New session" forever, since the row it needed was one atom over and no
  *  amount of activity would ever move it into recents. */
 export function tileStoredRow(storedSessionId: string): SessionInfo | undefined {
-  const match = (s: SessionInfo) => sessionMatchesStoredId(s, storedSessionId)
-
-  return (
-    ownerLookupSessionRows().find(match) ??
-    $projectTree
-      .get()
-      .flatMap(p => [
-        ...p.repos.flatMap(r => r.groups.flatMap(g => g.sessions)),
-        ...(p.previewSessions ?? []),
-        ...(p.shelfSessions ?? [])
-      ])
-      .find(match)
-  )
+  return $sidebarTileRows.get().get(storedSessionId) ?? $projectTileRows.get().get(storedSessionId)
 }
 
 /** One-shot by-id title fill for restored tiles that never mount (#94167).
@@ -995,7 +1023,7 @@ export function startUnrestoredTileTitleBackfill(lookup = probeStoredSession): (
         lookup(tile.storedSessionId, tile.ownerRoute)
           .then(result => {
             const draft = takeSessionDraft(tile.storedSessionId)
-            const current = $sessionTiles.get().find(candidate => candidate.storedSessionId === tile.storedSessionId)
+            const current = $tilesById.get().get(tile.storedSessionId)
 
             if (
               result.status === 'gone' &&
@@ -1055,7 +1083,7 @@ export function startTileBackendIdentityGuard(activeConnection = () => $connecti
  *  skipping the re-register that hands the tab back to this string. */
 export function tileTitle(storedSessionId: string): string {
   const stored = tileStoredRow(storedSessionId)
-  const explicit = $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)?.workspaceTabTitle
+  const explicit = $tilesById.get().get(storedSessionId)?.workspaceTabTitle
 
   if (!stored) {
     if (explicit) {
@@ -1090,7 +1118,7 @@ export function tileAwaitsTitle(stored: SessionInfo | undefined): boolean {
 /** The tile's workspace scope — the same fields `workspaceOwnerTitle` reads,
  *  so the rename gate agrees with the caption's notion of a bot tab. */
 function tileWorkspaceScope(storedSessionId: string): Parameters<typeof workspaceSessionRenameable>[0] {
-  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+  const tile = $tilesById.get().get(storedSessionId)
 
   return tile
     ? { workspaceMode: tile.workspaceMode, workspaceTabTitle: tile.workspaceTabTitle }
@@ -1100,17 +1128,14 @@ function tileWorkspaceScope(storedSessionId: string): Parameters<typeof workspac
 /** The tab's CAPTION: a bot chat's owner name over the canonical stored title
  *  (#99152). The menu keeps `tileTitle` — rename/delete show the real row. */
 function tileCaption(storedSessionId: string): string {
-  return workspaceOwnerTitle(
-    tileTitle(storedSessionId),
-    $sessionTiles.get().find(tile => tile.storedSessionId === storedSessionId)
-  )
+  return workspaceOwnerTitle(tileTitle(storedSessionId), $tilesById.get().get(storedSessionId))
 }
 
 /** The `@session` link payload for a tile tab drag — id + owning profile + title.
  *  Resolved at drag time, so an unsent tab drags under its draft name. */
 function tileDragPayload(storedSessionId: string): SessionDragPayload {
   const stored = tileStoredRow(storedSessionId)
-  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+  const tile = $tilesById.get().get(storedSessionId)
 
   const title =
     stored && !tileAwaitsTitle(stored)
@@ -1133,7 +1158,7 @@ const $confirmCloseTile = atom<null | string>(null)
 /** The tile closer, gated: a quiet session closes immediately; a busy or
  *  input-blocked one asks first, and so does one with a folder or site card open. */
 export function requestCloseSessionTile(storedSessionId: string): void {
-  const runtimeId = $sessionTiles.get().find(t => t.storedSessionId === storedSessionId)?.runtimeId
+  const runtimeId = $tilesById.get().get(storedSessionId)?.runtimeId
   const state = runtimeId ? $sessionStates.get()[runtimeId] : undefined
 
   if (state?.busy || state?.awaitingResponse || (runtimeId && sessionNeedsInput(state, runtimeId))) {
@@ -1444,9 +1469,7 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   // send lists the chat; classic keeps the registered placeholder exactly as before.
   tabTitle: storedSessionId => {
     const stored = tileStoredRow(storedSessionId)
-    const explicit = $sessionTiles.get().some(
-      tile => tile.storedSessionId === storedSessionId && tile.workspaceTabTitle
-    )
+    const explicit = $tilesById.get().get(storedSessionId)?.workspaceTabTitle
     const awaitsTitle = tileAwaitsTitle(stored)
 
     if (explicit || (stored && !awaitsTitle)) {

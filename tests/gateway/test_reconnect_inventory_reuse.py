@@ -387,6 +387,39 @@ async def test_post_restart_reconnect_still_refreshes_policy_and_hooks(tmp_path,
 
 
 @pytest.mark.asyncio
+async def test_resume_never_waits_for_the_passive_update_probe(tmp_path, monkeypatch):
+    """A slow release check must not hold up a chat switch, including on an inventory hit."""
+    from gateway import session_local_inventory
+    from gateway.session_controls import AuthorityConnection
+    from hermes_cli import banner
+
+    _home, store, _runner, authority = await _make_authority(tmp_path, monkeypatch)
+    conn = AuthorityConnection(authority, object(), {"user_id": "human"})
+    waits = []
+
+    class PendingCheck:
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return False
+
+    monkeypatch.setattr(session_local_inventory, "_update_prefetch_started", True)
+    monkeypatch.setattr(banner, "_update_check_done", PendingCheck())
+    monkeypatch.setattr(banner, "_update_result", None)
+    try:
+        created = await _rpc(conn, "session.create", request_id="pending", source="gui", cwd=str(tmp_path))
+        sid = created["session_id"]
+        resumed = await _rpc(conn, "session.resume", session_id=sid, omit_messages=True)
+        assert resumed["info"]["update_behind"] is None
+        assert all(timeout == 0 for timeout in waits), waits
+
+        monkeypatch.setattr(banner, "_update_result", 4)
+        assert (await _rpc(conn, "session.info", session_id=sid))["update_behind"] == 4
+    finally:
+        await conn.close()
+        store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_cached_inventory_refreshes_volatile_branch_project_and_update_fields(tmp_path, monkeypatch):
     """Cache hits must still reflect live git branch, project, and update_behind changes."""
     from gateway import session_local_inventory

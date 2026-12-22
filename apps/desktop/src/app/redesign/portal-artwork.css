@@ -55,7 +55,11 @@
     --artwork-docked: 1;
   }
 
-  :root[data-shell='portal'][data-sessions-docked]:not([data-route-covered]) {
+  /* Only Light Ascend uses this value. Changing an inherited property on the
+     root on every route change otherwise restyles the entire covered chat. */
+  :root[data-shell='portal']:not(.dark):not([data-custom-skin])[data-artwork-light='ascend'][data-sessions-docked]:not(
+      [data-route-covered]
+    ) {
     --artwork-sidebar-docked: 1;
   }
 }

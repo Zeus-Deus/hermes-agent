@@ -138,6 +138,19 @@ describe('Portal sidebar render boundary', () => {
     expect(rowRenders()).toEqual({})
   })
 
+  it('adds a sortable chat without repainting every unchanged sibling', () => {
+    const sessions = ['a', 'b'].map(id => makeSessionInfo({ id, profile: 'default', title: `Chat ${id}` }))
+    $sessions.set(sessions)
+    const { container } = mount()
+    expect(container.querySelectorAll('.portal-session-row')).toHaveLength(2)
+    vi.mocked(sessionTitle).mockClear()
+
+    act(() => $sessions.set([...sessions, makeSessionInfo({ id: 'd', profile: 'default', title: 'Chat d' })]))
+
+    expect(container.querySelectorAll('.portal-session-row')).toHaveLength(3)
+    expect(rowRenders()).toEqual({ d: expect.any(Number) })
+  })
+
   it('still re-sorts on a status flip while the list is ordered by status', () => {
     $sessions.set(['a', 'b', 'c'].map(id => makeSessionInfo({ id, profile: 'default', title: `Chat ${id}` })))
     setSidebarOrdering('status')

@@ -75,7 +75,7 @@ const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'resolvedError', 'serverRowSp
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.
 //   text, reasoning      → compared by .text
-//   tool-call             → compared by toolCallId/toolName, argsText, clarifyRequestId + result presence
+//   tool-call             → identity, arguments, clarify binding, result presence and edit preview
 //   source, image, file, data, generative-ui, audio, data-* → shallow primitive compare
 const _chatMessagePartTypesExhaustive: {
   [T in Exclude<ChatMessage['parts'][number]['type'], (typeof HANDLED_PART_TYPES)[number]>]: never
@@ -92,6 +92,21 @@ const HANDLED_PART_TYPES = [
   'generative-ui',
   'audio'
 ] as const
+
+type ToolCall = Extract<ChatMessage['parts'][number], { type: 'tool-call' }>
+
+function toolCallsEquivalent(a: ToolCall, b: ToolCall): boolean {
+  // Hydration can add a stored edit preview to an already completed call.
+  // Compare the displayed diff, not the metadata object rebuilt on each read.
+  return (
+    a.toolCallId === b.toolCallId &&
+    a.toolName === b.toolName &&
+    a.argsText === b.argsText &&
+    a.clarifyRequestId === b.clarifyRequestId &&
+    (a.result !== undefined) === (b.result !== undefined) &&
+    a.toolResultMetadata?.inline_diff === b.toolResultMetadata?.inline_diff
+  )
+}
 
 // Structural compare WITHOUT JSON.stringify — the only consumer asks "did
 // the transcript change, should I call setMessages?", so a slightly
@@ -120,25 +135,8 @@ export function chatPartsEquivalent(aPart: ChatMessage['parts'][number], bPart: 
     return (aPart as { text: string }).text === (bPart as { text: string }).text
   }
 
-  if (aPart.type === 'tool-call') {
-    const aCall = aPart as { argsText?: string; toolCallId?: string; toolName?: string; result?: unknown }
-    const bCall = bPart as { argsText?: string; toolCallId?: string; toolName?: string; result?: unknown }
-
-    if (aCall.toolCallId !== bCall.toolCallId || aCall.toolName !== bCall.toolName) {
-      return false
-    }
-
-    // A clarify re-arm changes only the row's args and its request binding;
-    // a view that kept the old ones would never show the next card.
-    if (aCall.argsText !== bCall.argsText || aPart.clarifyRequestId !== bPart.clarifyRequestId) {
-      return false
-    }
-
-    // Compare whether result is present (undefined on both or defined on both)
-    const aHasResult = aCall.result !== undefined
-    const bHasResult = bCall.result !== undefined
-
-    return aHasResult === bHasResult
+  if (aPart.type === 'tool-call' && bPart.type === 'tool-call') {
+    return toolCallsEquivalent(aPart, bPart)
   }
 
   // For all other handled part types (source, image, file, data, generative-ui,

@@ -147,17 +147,20 @@ export function useStickyPromptClip({ contentRef, edgeRef, scrollRef, paneVisibl
     const viewport = scrollRef.current
     const content = contentRef.current
     const previous = controller.current
+    // Empty drafts and the gap between two owners have no turns to clip.
+    // Drop the outgoing styles without forcing layout of the new shell.
+    const groups = active && content ? content.querySelectorAll<HTMLElement>(GROUP) : null
 
-    if (!active || previous?.viewport !== viewport || previous?.content !== content) {
+    if (!groups?.length || previous?.viewport !== viewport || previous?.content !== content) {
       previous?.dispose()
       controller.current = null
     }
 
-    if (active && viewport && content) {
+    if (groups?.length && viewport && content) {
       controller.current ??= observeStickyPromptClip(viewport, content, edgeRef?.current ?? null)
       // Reconcile before paint without tearing down surviving clips when a
       // stream appends a message or the history window changes its rows.
-      controller.current.reconcile()
+      controller.current.reconcile(groups)
     }
   }, [contentRef, edgeRef, scrollRef, active, rows])
 
@@ -176,11 +179,10 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
   const clipped = new Set<HTMLElement>()
   let frame = 0
 
-  const measure = () => {
+  const measure = (viewportRect = viewport.getBoundingClientRect()) => {
     frame = 0
     // Boxes are measured in screen pixels; CSS lengths (a prompt's `top`, the clips written below)
     // are not, under the web app's own UI scale. One factor converts between them.
-    const viewportRect = viewport.getBoundingClientRect()
     const scale = browserUiScale(viewport, viewportRect)
     const viewportTop = viewportRect.top
     const { activePrompt, atRest, exclusionBottom } = findActivePrompt(visible, viewportTop, scale)
@@ -233,7 +235,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
 
   const schedule = () => {
     if (!frame) {
-      frame = requestAnimationFrame(measure)
+      frame = requestAnimationFrame(() => measure())
     }
   }
 
@@ -258,8 +260,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     { root: viewport }
   )
 
-  const reconcile = () => {
-    const groups = new Set(content.querySelectorAll<HTMLElement>(GROUP))
+  const reconcile = (rows: NodeListOf<HTMLElement>) => {
+    const groups = new Set(rows)
     const viewportRect = viewport.getBoundingClientRect()
 
     for (const group of observed) {
@@ -291,7 +293,7 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     }
 
     cancelAnimationFrame(frame)
-    measure()
+    measure(viewportRect)
   }
 
   sizes.observe(viewport)

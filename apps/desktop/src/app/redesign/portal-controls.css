@@ -798,23 +798,29 @@
 /* Give overflowing page surfaces (Settings, Agent Overview/Settings, Capabilities, Routines,
    Library) a generous 14px hit lane with an 8px visual pill, always-visible resting contrast,
    and track end-margins that stay clear of the 15px rounded frame corners, Electron's Linux
-   frameless resize corners, and the self-drawn window caption cluster. */
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar {
+   frameless resize corners, and the self-drawn window caption cluster.
+   Keep the page ancestors separate: Blink can then reject the scrollbar rules
+   for a whole chat without walking up from every message and syntax token. */
+:root[data-shell='portal'] [data-page-surface] ::-webkit-scrollbar,
+:root[data-shell='portal'] [data-zone-page] ::-webkit-scrollbar {
   width: var(--portal-page-scrollbar-size);
   height: var(--portal-page-scrollbar-size);
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb {
+:root[data-shell='portal'] [data-page-surface] ::-webkit-scrollbar-thumb,
+:root[data-shell='portal'] [data-zone-page] ::-webkit-scrollbar-thumb {
   border: 0.1875rem solid transparent;
   background-color: var(--portal-stroke-control);
   background-clip: content-box;
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) :hover::-webkit-scrollbar-thumb {
+:root[data-shell='portal'] [data-page-surface] :hover::-webkit-scrollbar-thumb,
+:root[data-shell='portal'] [data-zone-page] :hover::-webkit-scrollbar-thumb {
   background-color: var(--ui-text-quaternary);
 }
 
-:root[data-shell='portal'] :is([data-page-surface], [data-zone-page]) ::-webkit-scrollbar-thumb:is(:hover, :active) {
+:root[data-shell='portal'] [data-page-surface] ::-webkit-scrollbar-thumb:is(:hover, :active),
+:root[data-shell='portal'] [data-zone-page] ::-webkit-scrollbar-thumb:is(:hover, :active) {
   background-color: var(--ui-text-secondary);
 }
 

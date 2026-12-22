@@ -35,6 +35,46 @@ beforeEach(() => {
 })
 
 describe('runtime older-page expansion', () => {
+  it('reveals older local rows after binding the same warm transcript without a REST cursor', async () => {
+    const messages = Array.from({ length: 40 }, (_, i) => ({ ...message('x'.repeat(21_000)), id: `row-${i}` }))
+    const $runtimeId = atom<string | null>(null)
+    const view = {
+      ...PRIMARY_SESSION_VIEW,
+      $messages: atom(messages),
+      $runtimeId,
+      $storedId: atom<string | null>('warm')
+    }
+    let window!: TranscriptWindowValue
+
+    function Observe() {
+      window = useTranscriptWindow()
+
+      return null
+    }
+
+    render(
+      <SessionViewProvider value={view}>
+        <ChatRuntimeBoundary
+          busy={false}
+          onCancel={vi.fn()}
+          onEdit={vi.fn()}
+          onReload={vi.fn()}
+          onThreadMessagesChange={vi.fn()}
+          suppressMessages={false}
+        >
+          <Observe />
+        </ChatRuntimeBoundary>
+      </SessionViewProvider>
+    )
+    expect(window.olderAvailable).toBe(true)
+    act(() => $runtimeId.set('bound'))
+    await act(async () => {
+      expect(await window.expandWindow()).toBe(true)
+    })
+    expect(window.olderAvailable).toBe(false)
+    expect(getOlderSessionMessages).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])(
     'captures only a page that adds history, after its network wait (adds rows: %s)',
     async addsRows => {

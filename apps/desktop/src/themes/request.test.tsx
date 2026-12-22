@@ -82,6 +82,28 @@ describe('requestTheme', () => {
     expect(cssVar('--theme-foreground')).toBe(painted)
   })
 
+  it('updates the live theme list only for contributions that can change it', () => {
+    renderProbe()
+    const original = ctx
+    const entry = { ...midnightTheme, name: 'night-harbor' }
+    const cleanupEntries: Array<() => void> = []
+
+    try {
+      act(() => {
+        cleanupEntries.push(registry.register({ area: 'rightColumn.panel', id: 'preview' }))
+      })
+      expect(ctx).toBe(original)
+      act(() => {
+        cleanupEntries.push(registry.register({ area: THEMES_AREA, data: entry, id: entry.name }))
+      })
+      expect(ctx.availableThemes.some(theme => theme.name === entry.name)).toBe(true)
+      act(() => cleanupEntries.pop()?.())
+      expect(ctx.availableThemes.some(theme => theme.name === entry.name)).toBe(false)
+    } finally {
+      act(() => cleanupEntries.forEach(dispose => dispose()))
+    }
+  })
+
   // The whole plugin loop: contribute a palette through THEMES_AREA, then
   // activate it on an event with no component in scope.
   it('activates a theme contributed through the registry', () => {

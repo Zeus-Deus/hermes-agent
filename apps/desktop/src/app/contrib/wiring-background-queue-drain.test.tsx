@@ -109,7 +109,6 @@ vi.mock('./surfaces', () => ({
   TerminalSurface: () => null
 }))
 vi.mock('../gateway/hooks/use-gateway-boot', () => ({ useGatewayBoot: () => ({}) }))
-vi.mock('../session/hooks/use-context-suggestions', () => ({ useContextSuggestions: () => ({}) }))
 vi.mock('../session/hooks/use-cwd-actions', () => ({ useCwdActions: () => ({}) }))
 vi.mock('../session/hooks/use-hermes-config', () => ({ useHermesConfig: () => ({}) }))
 vi.mock('../session/hooks/use-message-stream', () => ({ useMessageStream: () => ({}) }))
@@ -192,6 +191,30 @@ afterEach(() => {
 })
 
 describe('ContribWiring background queue: independent remote owner', () => {
+  it('does not request file completions just because a chat became active', async () => {
+    $gatewayState.set('open')
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={queryClient}>
+          <ContribWiring>{null}</ContribWiring>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    await act(async () => {
+      $activeSessionId.set('rt-remote')
+      $selectedStoredSessionId.set('stored-remote')
+    })
+
+    expect(fixture.ambientRequest).not.toHaveBeenCalledWith('complete.path', expect.anything())
+    expect(fixture.remoteRequest).not.toHaveBeenCalledWith(
+      'remote-healthy',
+      'worker',
+      'complete.path',
+      expect.anything()
+    )
+  })
+
   it.each(['open', 'closed'] as const)('submits healthy remote queue with foreground %s', async foregroundState => {
     $gatewayState.set(foregroundState)
     render(

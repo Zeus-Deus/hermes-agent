@@ -18,6 +18,44 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('does not measure an empty transcript between sessions and releases the previous clip', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  const edge = window.document.createElement('div')
+  const group = window.document.createElement('div')
+  const prompt = window.document.createElement('div')
+  const reply = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  prompt.dataset.slot = 'aui_user-message-root'
+  group.append(prompt, reply)
+  viewport.append(content)
+  const bounds = vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 500))
+  vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(-50, 900))
+  vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(0, 60))
+  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(-10, 800))
+  const options = {
+    scrollRef: { current: viewport },
+    contentRef: { current: content },
+    edgeRef: { current: edge },
+    paneVisible: true
+  }
+  const { rerender } = renderHook((rows: string[]) => useStickyPromptClip({ ...options, rows }), {
+    initialProps: [] as string[]
+  })
+
+  expect(bounds).not.toHaveBeenCalled()
+  content.append(group)
+  rerender(['turn'])
+  expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('70')
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
+  bounds.mockClear()
+  group.remove()
+  rerender([])
+  expect(bounds).not.toHaveBeenCalled()
+  expect(reply.hasAttribute('data-sticky-prompt-clip')).toBe(false)
+  expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
+})
+
 it('clips only visible covered siblings, follows resize, and releases styles and observers on hide', () => {
   const viewport = window.document.createElement('div')
   const content = window.document.createElement('div')

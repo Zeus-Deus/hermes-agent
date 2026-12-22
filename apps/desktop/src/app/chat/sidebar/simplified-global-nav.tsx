@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import {
   type CSSProperties,
+  memo,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   type PointerEvent as ReactPointerEvent,
@@ -58,6 +59,7 @@ import { $widthClass } from '../../redesign/breakpoints'
 import { PortalSettingsMenu } from '../../redesign/portal-settings-menu'
 import { PortalUpdateRow } from '../../redesign/portal-update-row'
 import {
+  type AppView,
   appViewForPath,
   ARTIFACTS_ROUTE,
   CAPABILITIES_ROUTE,
@@ -781,16 +783,45 @@ function useGlobalNavResize() {
   }
 }
 
+interface NavigationRailProps extends SimplifiedGlobalNavProps {
+  pluginPages: ReturnType<typeof useSimplifiedPluginPages>
+  pluginPath: string | null
+  view: AppView
+}
+
+function onPluginPage(pathname: string | null, route: string) {
+  return pathname === route || Boolean(pathname?.startsWith(`${route}/`))
+}
+
+/** Chat-to-chat navigation doesn't change the rail. Only pass a pathname
+ *  through when it can light up a contributed page or its subtree. */
+export function SimplifiedGlobalNav(props: SimplifiedGlobalNavProps) {
+  const { pathname, search } = useLocation()
+  const focusedSessionIsTile = useStore($focusedSessionIsTile)
+  const routeView =
+    pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
+      ? 'profiles'
+      : appViewForPath(pathname)
+  // An overlay covers the whole tree, even if a chat tile has focus below it.
+  const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
+  const pluginPages = useSimplifiedPluginPages()
+  const pluginPath =
+    !focusedSessionIsTile && pluginPages.some(page => onPluginPage(pathname, page.route)) ? pathname : null
+
+  return <NavigationRail {...props} pluginPages={pluginPages} pluginPath={pluginPath} view={view} />
+}
+
 /** The redesign's global nav sidebar (HADESK-265 / Figma 2660:22050, HADESK-326): a 200px default
  *  labelled sidebar that resizes 200–240px and collapses to an 80px icon strip, one row tree at
  *  every width so the glyphs and their labels interpolate instead of swapping. */
-export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavProps) {
+const NavigationRail = memo(function NavigationRail({
+  onNavigate,
+  footer,
+  pluginPages,
+  pluginPath,
+  view
+}: NavigationRailProps) {
   const { t } = useI18n()
-  const { pathname, search } = useLocation()
-  const focusedSessionIsTile = useStore($focusedSessionIsTile)
-  // Chats goes to the main chat's route, never a tile's: the route names the main chat, so a focused
-  // tile returns to the layout it sits in instead of being pulled into the main pane.
-  const sessionId = useStore($selectedStoredSessionId)
   const panelFor = usePanelToggle()
   const connCopy = useConnectionsCopy()
   const {
@@ -817,14 +848,6 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
     tipOpen,
     toggleNav
   } = useGlobalNavResize()
-  const routeView =
-    pathname === SETTINGS_ROUTE && new URLSearchParams(search).get('agentProfile')
-      ? 'profiles'
-      : appViewForPath(pathname)
-  // A focused tile makes the rail follow the chat, except under an overlay (Settings): that covers
-  // the whole tree, so Chats must navigate back instead of folding a sidebar nobody can see.
-  const view = focusedSessionIsTile && !isOverlayView(routeView) ? 'chat' : routeView
-  const pluginPages = useSimplifiedPluginPages()
   const navPrefs = useContributions(SIDEBAR_NAV_PREFS_AREA)
   const inboxAvailable = useStore($inboxAvailable)
   const inboxUnreadCount = useStore($inboxUnreadCount)
@@ -838,7 +861,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       label: t.simplifiedAgents.chats,
       icon: 'comment-discussion',
       area: 'chat',
-      route: sessionId ? sessionRoute(sessionId) : NEW_CHAT_ROUTE,
+      route: NEW_CHAT_ROUTE,
       active: view === 'chat',
       metric: 'ia.rail.chat',
       spot: undefined
@@ -937,7 +960,7 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
           metric: 'ia.rail.plugin' as const,
           spot: undefined,
           // A plugin page owns its route's subtree (`/board/settings` is still the board).
-          active: !focusedSessionIsTile && (pathname === page.route || pathname.startsWith(`${page.route}/`))
+          active: onPluginPage(pluginPath, page.route)
         }))
       ].filter(inboxNavShown(inboxAvailable)),
       navPrefs
@@ -964,7 +987,10 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       metric={item.metric}
       onNavigate={() => {
         RAIL_LANDINGS[item.area]?.()
-        onNavigate(item)
+        // Chats returns to the main route, never a focused tile's. Its id
+        // matters only on activation, not on every selection change.
+        const sessionId = item.area === 'chat' && $selectedStoredSessionId.get()
+        onNavigate(sessionId ? { ...item, route: sessionRoute(sessionId) } : item)
       }}
       panel={panelFor(item.area, item.active)}
       spot={item.spot}
@@ -1062,4 +1088,4 @@ export function SimplifiedGlobalNav({ onNavigate, footer }: SimplifiedGlobalNavP
       </span>
     </nav>
   )
-}
+})

@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react'
 
+import { isConversationPane } from '@/app/redesign/portal-zone-stripless'
 import type { Contribution } from '@/contrib/types'
 import { useRootAttribute } from '@/lib/root-attribute'
 
@@ -37,6 +38,8 @@ export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty
     return shared
   }
 
+  const pane = isEmpty ? undefined : activeId
+
   return {
     ...shared,
     // Window edges, so shell chrome can round only the outer corners of the panel row.
@@ -45,7 +48,10 @@ export function zoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty
     // The active pane shows a full page (not a tab-able surface): shell chrome
     // frames it as a page rather than a chat panel.
     'data-zone-page': paneChrome(active).headerVeto || undefined,
-    'data-zone-pane': isEmpty ? undefined : activeId
+    // Keep the actual id for pane lookups, but key descendant styles by kind.
+    // Otherwise switching two chats invalidates every tab in the strip.
+    'data-zone-kind': pane && pane !== 'workspace' && isConversationPane(pane) ? 'session-tile' : pane,
+    'data-zone-pane': pane
   }
 }
 

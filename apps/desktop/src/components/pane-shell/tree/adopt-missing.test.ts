@@ -6,7 +6,14 @@ import { registry } from '@/contrib/registry'
 
 import { adoptMissingPanesFromSource, resolveAdoptTarget } from './adopt-missing'
 import { allPaneIds, findGroupOfPane, group, split } from './model'
-import { $dismissedPanes, $layoutTree, adoptContributedPanes, applyTree, declareDefaultTree } from './store'
+import {
+  $dismissedPanes,
+  $layoutTree,
+  adoptContributedPanes,
+  applyTree,
+  declareDefaultTree,
+  shownPanesInGroup
+} from './store'
 
 const QUAD_LIKE_TREE = split('column', [
   split('row', [group(['sessions', 'files'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' })]),
@@ -41,6 +48,35 @@ afterEach(() => {
 })
 
 describe('adoptMissingPanes keeps non-left panes out of sessions', () => {
+  it('resolves a full strip without rescanning every registered pane per tab', () => {
+    let lookups = 0
+    const ids = Array.from({ length: 128 }, (_, i) => `tab:${i}`)
+    disposers.push(
+      registry.registerMany(
+        ids.map(id => ({
+          area: 'panes',
+          data: { placement: 'main' },
+          get id() {
+            lookups++
+
+            return id
+          }
+        }))
+      )
+    )
+    const zone = group(ids)
+    $layoutTree.set(zone)
+    lookups = 0
+    expect(shownPanesInGroup(zone)).toEqual(ids)
+    expect(lookups).toBeLessThan(ids.length * 4)
+    lookups = 0
+    adoptContributedPanes()
+    expect(lookups).toBeLessThan(ids.length * 12)
+
+    disposers.push(registry.register({ area: 'panes', id: ids[1], enabled: false }))
+    expect(shownPanesInGroup(zone)).toEqual(ids.filter(id => id !== ids[1]))
+  })
+
   it('does not re-insert dismissed default tools into sessions on declareDefaultTree', () => {
     $dismissedPanes.set(new Set(['terminal', 'review']))
     $layoutTree.set(

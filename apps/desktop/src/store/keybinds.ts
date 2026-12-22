@@ -1,7 +1,8 @@
 import { atom, computed } from 'nanostores'
 
-import { $registryVersion } from '@/contrib/registry'
+import type { Contribution } from '@/contrib/types'
 import {
+  $keybindContributions,
   declareKeybindAvailability,
   defaultBindings,
   keybindAction,
@@ -138,20 +139,24 @@ declareKeybindAvailability('agents.new', $portalPreferred)
 declareKeybindAvailability('nav.commandCenter', computed([$portalShell], portal => !portal))
 
 /** Live combos for an action: explicit binding → stored override → default. */
-export function bindingsFor(id: string, bindings: KeybindBindings = $bindings.get()): string[] {
-  return bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id)?.defaults ?? [])]
+export function bindingsFor(
+  id: string,
+  bindings: KeybindBindings = $bindings.get(),
+  contributions?: readonly Contribution[]
+): string[] {
+  return bindings[id] ?? storedOverrides[id] ?? [...(keybindAction(id, contributions)?.defaults ?? [])]
 }
 
 // Reverse lookup combo → action ids for dispatch, in KEYBIND_ACTIONS order.
 // The first action runs; a `passthrough` action that declines hands the chord
 // to the next one. Keys go through `canonicalizeCombo` so a `ctrl+…` binding
-// resolves everywhere. Recomputes on registry mutations so contributed
-// actions dispatch live.
-export const $comboIndex = computed([$bindings, $registryVersion], bindings => {
+// resolves everywhere. Follow contributed actions without rebuilding the
+// index on unrelated registrations.
+export const $comboIndex = computed([$bindings, $keybindContributions], (bindings, contributions) => {
   const index = new Map<string, string[]>()
 
-  for (const action of keybindActionCatalog()) {
-    for (const combo of bindingsFor(action.id, bindings)) {
+  for (const action of keybindActionCatalog(contributions)) {
+    for (const combo of bindingsFor(action.id, bindings, contributions)) {
       const key = canonicalizeCombo(combo)
       const ids = index.get(key)
 
