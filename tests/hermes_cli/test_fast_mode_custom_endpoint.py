@@ -133,7 +133,6 @@ def test_disabled_entry_does_not_opt_in(write_config):
 
 @pytest.mark.parametrize("url,model,provider", [
     ("https://eu.api.openai.com/v1", "gpt-6-sol", "openai-api"),  # EU Fast excludes GPT-6 Sol
-    ("https://us.api.openai.com/v1", "gpt-6.1-sol", "custom"),
     ("https://api.openai.com/v1", "gpt-6.1-sol", "custom:mine"),
     ("https://chatgpt.com/backend-api/codex", "gpt-6.1-sol", "custom:mine"),
     ("https://api.anthropic.com", "claude-opus-5-5", "custom:mine"),

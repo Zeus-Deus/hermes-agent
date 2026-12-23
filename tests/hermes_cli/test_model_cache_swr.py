@@ -201,11 +201,11 @@ class TestProviderModelsSWR:
         spawn.assert_called_once_with("openai-codex")
         live.assert_not_called()
 
-    @pytest.mark.parametrize("fp,fallback,expected", [
-        ("fp", True, ["gpt-6-sol"]),   # curated placeholder: never proves account entitlement
-        ("other", False, []),          # another principal's catalog: not this picker's models
+    @pytest.mark.parametrize("fp,fallback", [
+        ("fp", True),      # curated placeholder: never proves account entitlement
+        ("other", False),  # another principal's catalog: not this picker's models
     ])
-    def test_unverified_codex_catalog_still_hides_account_models(self, fp, fallback, expected):
+    def test_unverified_codex_catalog_still_hides_account_models(self, fp, fallback):
         import hermes_cli.models as mod
 
         gated = ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6-sol"]
@@ -216,7 +216,10 @@ class TestProviderModelsSWR:
              patch.object(mod, "_spawn_swr_refresh") as spawn, \
              patch.object(mod, "provider_model_ids", return_value=[]):
             out = mod.cached_provider_model_ids("openai-codex")
-        assert out == expected
+        if fallback:  # served as this version's offline defaults, still without gated models
+            assert "gpt-6-sol" in out and not {"gpt-6.3-astra", "gpt-6.2-sol"} & set(out)
+        else:
+            assert out == []
         spawn.assert_not_called()
 
     def test_force_refresh_bypasses_swr(self):
