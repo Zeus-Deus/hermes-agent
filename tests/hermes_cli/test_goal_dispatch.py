@@ -164,6 +164,29 @@ def test_manual_resume_keeps_progress_and_reports_remaining_turns(command):
     assert result.prompt and '3 more turns' in result.output
 
 
+@pytest.mark.parametrize(('failure', 'limit'), [
+    (('continue', 'judge error: RateLimitError', False, None, True), goals.DEFAULT_MAX_CONSECUTIVE_TRANSPORT_FAILURES),
+    (('continue', 'judge returned empty response', True, None, False), goals.DEFAULT_MAX_CONSECUTIVE_PARSE_FAILURES),
+], ids=['unreachable', 'unparseable'])
+def test_resume_after_judge_failures_allows_a_full_run_of_retries(monkeypatch, failure, limit):
+    """A resumed goal kept the count that paused it, so its first failed check paused it again."""
+    monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: failure)
+    goals._DB_CACHE.clear()
+    mgr = goals.GoalManager(session_id=f'judge-failures-{limit}', default_max_turns=50)
+    mgr.set('ship the feature')
+
+    def turns_until_paused():
+        turns = 0
+        while mgr.state.status == 'active':
+            mgr.evaluate_after_turn('worked on it')
+            turns += 1
+        return turns
+
+    assert turns_until_paused() == limit
+    _dispatch(mgr, 'resume')
+    assert turns_until_paused() == limit
+
+
 def test_continue_gives_a_budget_spent_goal_another_round(monkeypatch):
     """A goal that used its whole budget pauses; /goal continue [N] runs it N more turns (default: its budget)."""
     monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('continue', 'not yet', False, None, False))
