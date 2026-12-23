@@ -1,4 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type * as RadixUi from 'radix-ui'
 import { createRef, type ReactElement, type ReactNode, type Ref } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -6,11 +7,12 @@ import { Tip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '.
 
 const { contentProps } = vi.hoisted(() => ({ contentProps: vi.fn() }))
 
-vi.mock('radix-ui', async () => {
+vi.mock('radix-ui', async importOriginal => {
   const { cloneElement, createElement, forwardRef } = await import('react')
   const passthrough = ({ children }: { children: ReactNode }) => children
 
   return {
+    ...(await importOriginal<typeof RadixUi>()),
     Tooltip: {
       Arrow: passthrough,
       Content: ({ children, ...props }: { children: ReactNode }) => {
@@ -37,7 +39,12 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-const latestContent = () => contentProps.mock.calls.at(-1)?.[0]
+// A tip builds its content when the trigger is first pointed at.
+const latestContent = () => {
+  fireEvent.pointerMove(screen.getByRole('button'), { pointerType: 'mouse' })
+
+  return contentProps.mock.calls.at(-1)?.[0]
+}
 
 describe('tooltip placement', () => {
   it('uses the owning pane for a control without changing its trigger', () => {

@@ -1,6 +1,6 @@
 import './tooltip.css'
 
-import { Tooltip as TooltipPrimitive } from 'radix-ui'
+import { Slot, Tooltip as TooltipPrimitive } from 'radix-ui'
 import * as React from 'react'
 
 import { usePopoverPortalContainer } from '@/components/ui/dialog-portal-context'
@@ -26,8 +26,8 @@ export const TIP_SKIP_DELAY_MS = 300
  *  flashes a tip, short enough that an intentional hover reads as answered. */
 export const HOVERABLE_TIP_DELAY_MS = 350
 
-/** True inside `RootTooltipProvider`. `Tip` uses this to decide whether it
- *  needs to supply its own provider — see the note on `Tip`. */
+/** True inside `RootTooltipProvider`. Tips use this to decide whether they
+ *  need to supply their own provider — see the note on `Tip`. */
 const HasTooltipProvider = React.createContext(false)
 const TooltipAnchor = React.createContext<React.RefObject<HTMLButtonElement | null> | null>(null)
 
@@ -273,6 +273,151 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
   onOpenChange?: (open: boolean) => void
 }
 
+type TriggerHandlers = Pick<
+  React.DOMAttributes<HTMLElement>,
+  'onBlur' | 'onClick' | 'onFocus' | 'onPointerDown' | 'onPointerLeave' | 'onPointerMove'
+>
+
+interface TriggerLook {
+  describedBy?: string
+  state: string
+}
+
+const IDLE_LOOK: TriggerLook = { state: 'closed' }
+
+interface TriggerBridgeProps extends TriggerHandlers {
+  'aria-describedby'?: string
+  'data-state'?: string
+  handlers: React.RefObject<TriggerHandlers | null>
+  node: HTMLElement | null
+  onLook: (look: TriggerLook) => void
+  ref?: React.Ref<HTMLElement>
+}
+
+/** Stands where Radix expects its trigger element, draws nothing, and passes what Radix hands it
+ *  (handlers, ref, open state) to the element `Tip` already has on screen. */
+function TriggerBridge({
+  'aria-describedby': describedBy,
+  'data-state': state = IDLE_LOOK.state,
+  handlers,
+  node,
+  onBlur,
+  onClick,
+  onFocus,
+  onLook,
+  onPointerDown,
+  onPointerLeave,
+  onPointerMove,
+  ref
+}: TriggerBridgeProps) {
+  React.useLayoutEffect(() => {
+    handlers.current = { onBlur, onClick, onFocus, onPointerDown, onPointerLeave, onPointerMove }
+  }, [handlers, onBlur, onClick, onFocus, onPointerDown, onPointerLeave, onPointerMove])
+
+  React.useLayoutEffect(() => {
+    if (typeof ref !== 'function') {
+      return
+    }
+
+    const cleanup = ref(node)
+
+    return typeof cleanup === 'function' ? cleanup : () => void ref(null)
+  }, [node, ref])
+
+  React.useLayoutEffect(() => onLook({ describedBy, state }), [describedBy, onLook, state])
+
+  React.useLayoutEffect(
+    () => () => {
+      handlers.current = null
+      onLook(IDLE_LOOK)
+    },
+    [handlers, onLook]
+  )
+
+  return null
+}
+
+interface LiveTipProps extends Omit<TipProps, 'children' | 'disabled'> {
+  anchor: React.RefObject<HTMLButtonElement | null>
+  /** Set while mounted: tells the live tooltip that the trigger element was replaced. */
+  follow: React.RefObject<((node: HTMLButtonElement | null) => void) | null>
+  handlers: React.RefObject<TriggerHandlers | null>
+  /** The hover or focus that woke this tip, replayed once Radix can hear it. */
+  intent: React.RefObject<((handlers: TriggerHandlers) => void) | null>
+  onLook: (look: TriggerLook) => void
+}
+
+/** The Radix half of a `Tip`, mounted beside the trigger once someone first reaches for it. */
+function LiveTip({
+  anchor,
+  delayDuration,
+  follow,
+  handlers,
+  hoverable,
+  intent,
+  label,
+  onLook,
+  onOpenChange,
+  open,
+  ...props
+}: LiveTipProps) {
+  // A component rendered in isolation (every unit test, and any surface
+  // mounted outside the app root) has no provider above it, and Radix throws
+  // "`Tooltip` must be used within `TooltipProvider`". Fall back to a local
+  // one there. Inside the app this is always false, so the common path is a
+  // bare Tooltip and the ~107 providers collapse to one.
+  const provided = React.useContext(HasTooltipProvider)
+  const [node, setNode] = React.useState<HTMLButtonElement | null>(null)
+
+  // Runs after TriggerBridge's own layout effects, so its handlers are in place for the replay.
+  React.useLayoutEffect(() => {
+    setNode(anchor.current)
+    follow.current = setNode
+    const wake = intent.current
+    intent.current = null
+
+    if (wake && handlers.current) {
+      wake(handlers.current)
+    }
+
+    return () => {
+      follow.current = null
+    }
+  }, [anchor, follow, handlers, intent])
+
+  const tip = (
+    <TooltipAnchor value={anchor}>
+      <TooltipPrimitive.Root
+        data-slot="tooltip"
+        delayDuration={delayDuration}
+        disableHoverableContent={!hoverable}
+        onOpenChange={onOpenChange}
+        open={open}
+      >
+        <TooltipPrimitive.Trigger asChild>
+          <TriggerBridge handlers={handlers} node={node} onLook={onLook} />
+        </TooltipPrimitive.Trigger>
+        <TooltipContent {...props} className={cn(props.className, hoverable && 'pointer-events-auto')}>
+          {label}
+        </TooltipContent>
+      </TooltipPrimitive.Root>
+    </TooltipAnchor>
+  )
+
+  if (provided) {
+    // Root accepts `disableHoverableContent` itself, so one tip can be hoverable without a private
+    // provider: a nested provider would break Radix's shared warm window and let several composer
+    // tips sit open at once.
+    return tip
+  }
+
+  return (
+    <TooltipProvider delayDuration={delayDuration} disableHoverableContent={!hoverable}>
+      {tip}
+    </TooltipProvider>
+  )
+}
+
 // Drop-in replacement for native `title=`: wrap any single element. Instant,
 // position-aware, themed. Renders the child untouched when label is falsy.
 // Open state is trigger-hover only — never sticky, never click-blocking.
@@ -284,14 +429,14 @@ interface TipProps extends Omit<TooltipContentProps, 'content'> {
 //
 // Radix's provider holds only refs and stable callbacks (no reactive state), so
 // hoisting one to the app root is exactly what it is designed for — see
-// `RootTooltipProvider`, mounted in main.tsx. `Tooltip` still reads
-// `delayDuration`/`disableHoverableContent` from context, and the per-Tip
-// overrides below keep the previous behavior for anything that passed them.
+// `RootTooltipProvider`, mounted in main.tsx.
 //
-// Deliberately NOT lazy-mounted: deferring the Radix subtree until hover was
-// tried and reverted. `asChild` puts `data-slot="tooltip-trigger"` on the
-// child element itself, so arming REPLACES that node — which broke 18 tests
-// encoding that contract, and risks focus/ref identity at every call site.
+// The Radix subtree (a dozen components, and a state update per mounted trigger)
+// waits for the first hover or keyboard focus: a chat switch renders ~180 tips
+// and opens none. It mounts as a SIBLING of the trigger, never around it. An
+// earlier lazy version wrapped the trigger on hover, which REPLACED the node and
+// lost focus, refs and `data-slot="tooltip-trigger"`; here the element, its ref
+// and its attributes are the same before, during and after.
 function Tip({
   disabled,
   label,
@@ -302,47 +447,102 @@ function Tip({
   onOpenChange,
   ...props
 }: TipProps) {
-  // A component rendered in isolation (every unit test, and any surface
-  // mounted outside the app root) has no provider above it, and Radix throws
-  // "`Tooltip` must be used within `TooltipProvider`". Fall back to a local
-  // one there. Inside the app this is always false, so the common path is a
-  // bare Tooltip and the ~107 providers collapse to one.
-  const provided = React.useContext(HasTooltipProvider)
+  const controlledOpen = disabled ? false : open
+  const anchor = React.useRef<HTMLButtonElement | null>(null)
+  const follow = React.useRef<((node: HTMLButtonElement | null) => void) | null>(null)
+  const handlers = React.useRef<TriggerHandlers | null>(null)
+  const intent = React.useRef<((handlers: TriggerHandlers) => void) | null>(null)
+  const [live, setLive] = React.useState(controlledOpen === true)
+  const [look, setLook] = React.useState(IDLE_LOOK)
+
+  // Latched: a controlled tip that closes keeps its exit motion.
+  if (controlledOpen && !live) {
+    setLive(true)
+  }
+
+  const setAnchor = React.useCallback((node: HTMLButtonElement | null) => {
+    anchor.current = node
+    follow.current?.(node)
+  }, [])
 
   if (!label) {
     return <>{children}</>
   }
 
-  const tip = (
-    <Tooltip
-      delayDuration={delayDuration}
-      disableHoverableContent={!hoverable}
-      onOpenChange={onOpenChange}
-      open={disabled ? false : open}
-    >
-      <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent
-        {...props}
-        className={cn(props.className, hoverable && 'pointer-events-auto')}
-      >
-        {label}
-      </TooltipContent>
-    </Tooltip>
-  )
+  const wake = (replay: (handlers: TriggerHandlers) => void) => {
+    // A disabled tip must not even ask to open: Radix announces every request, and the
+    // announcement closes the enabled tip nested inside it.
+    if (disabled) {
+      return
+    }
 
-  if (provided) {
-    // Root accepts `disableHoverableContent` itself, so one tip can be hoverable without a private
-    // provider: a nested provider would break Radix's shared warm window and let several composer
-    // tips sit open at once.
-    return tip
+    if (handlers.current) {
+      replay(handlers.current)
+    } else {
+      intent.current = replay
+      setLive(true)
+    }
   }
 
-  // A component rendered in isolation (every unit test, and any surface mounted outside the app
-  // root) still needs a provider of its own.
+  // The pointer or focus left (or acted on the trigger) before the tooltip was up.
+  const forget = () => {
+    intent.current = null
+  }
+
   return (
-    <TooltipProvider delayDuration={delayDuration} disableHoverableContent={!hoverable}>
-      {tip}
-    </TooltipProvider>
+    <>
+      <Slot.Root
+        aria-describedby={look.describedBy}
+        data-slot="tooltip-trigger"
+        data-state={look.state}
+        onBlur={event => {
+          forget()
+          handlers.current?.onBlur?.(event)
+        }}
+        onClick={event => {
+          forget()
+          handlers.current?.onClick?.(event)
+        }}
+        onFocus={event => {
+          suppressNonKeyboardFocusOpen(event)
+
+          if (!event.defaultPrevented) {
+            wake(radix => radix.onFocus?.(event))
+          }
+        }}
+        onPointerDown={event => {
+          forget()
+          handlers.current?.onPointerDown?.(event)
+        }}
+        onPointerLeave={event => {
+          forget()
+          handlers.current?.onPointerLeave?.(event)
+        }}
+        onPointerMove={event => {
+          if (event.pointerType !== 'touch' && !event.defaultPrevented) {
+            wake(radix => radix.onPointerMove?.(event))
+          }
+        }}
+        ref={setAnchor as React.Ref<HTMLElement>}
+      >
+        {children}
+      </Slot.Root>
+      {live && (
+        <LiveTip
+          {...props}
+          anchor={anchor}
+          delayDuration={delayDuration}
+          follow={follow}
+          handlers={handlers}
+          hoverable={hoverable}
+          intent={intent}
+          label={label}
+          onLook={setLook}
+          onOpenChange={onOpenChange}
+          open={controlledOpen}
+        />
+      )}
+    </>
   )
 }
 

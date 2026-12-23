@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import type * as RadixUi from 'radix-ui'
 import { cloneElement, createElement, forwardRef, type ReactElement, type ReactNode, type Ref } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -45,6 +45,7 @@ afterEach(() => {
 
 const sides = () => contentProps.mock.calls.map(([props]) => (props as { side?: string }).side)
 
+// A tip builds its content when its trigger is first pointed at.
 function renderActionRow() {
   render(
     <div>
@@ -52,6 +53,10 @@ function renderActionRow() {
       <TooltipIconButton tooltip="Refresh">↻</TooltipIconButton>
     </div>
   )
+
+  for (const trigger of screen.getAllByRole('button')) {
+    fireEvent.pointerMove(trigger, { pointerType: 'mouse' })
+  }
 }
 
 describe('CopyButton tooltip side', () => {
