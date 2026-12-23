@@ -7,6 +7,7 @@ from typing import Optional
 
 from persistence.core.errors import AuthorityRefusal
 
+from ..conversation._store.retirement import VIEWER_CLOSE_PREFIX
 from ._runtime import _epoch, _text
 from .state_compat import activate_for_running_build
 
@@ -105,6 +106,10 @@ def forget_persisted_close(holder, *, epoch, session_id, record):
     return bool(holder._execute_write(write))
 
 
+# A stored close's key, as a literal GLOB: ``LIKE`` never uses the key index (it folds case), so it read all of
+# state_meta, every admission result included, on each launch.
+_CLOSE_KEY = f"GLOB '{VIEWER_CLOSE_PREFIX}*'"
+
 # The stored closes boot would restore a session for only to forget them: the receipt's target row
 # is ended (not by compression) and nothing is pending on the session (``end_idle_local_session``'s
 # idle check). A receipt that does not decode names no row, so its close stays.
@@ -112,7 +117,7 @@ _FINISHED_CLOSES_SQL = (
     "DELETE FROM state_meta WHERE key IN (SELECT c.key FROM state_meta c "
     "JOIN state_meta r ON r.key = ? || substr(c.key, ?) "
     "JOIN sessions s ON s.id = CASE WHEN json_valid(r.value) THEN json_extract(r.value, '$.entry.session_id') END "
-    "WHERE c.key LIKE ? AND s.ended_at IS NOT NULL AND COALESCE(s.end_reason, '') != 'compression' "
+    f"WHERE c.key {_CLOSE_KEY} AND s.ended_at IS NOT NULL AND COALESCE(s.end_reason, '') != 'compression' "
     "AND NOT EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id = substr(c.key, ?) "
     "AND a.status IN ('queued','started','unknown')) "
     "AND NOT EXISTS (SELECT 1 FROM worker_executions w WHERE w.session_id IN (substr(c.key, ?), s.id) "
@@ -128,7 +133,7 @@ def forget_finished_closes(holder, *, epoch):
 
     def write(conn):
         _epoch(conn, epoch)
-        return conn.execute(_FINISHED_CLOSES_SQL, (POLICY_PREFIX, start, CLOSE_PREFIX + '%', start, start)).rowcount
+        return conn.execute(_FINISHED_CLOSES_SQL, (POLICY_PREFIX, start, start, start)).rowcount
     return holder._execute_write(write)
 
 
@@ -139,10 +144,10 @@ def stored_close(holder, session_id):
 
 
 def stored_closes(holder):
-    """``(session_id, record)`` of every stored close, in store order."""
+    """``(session_id, record)`` of every stored close, in key order."""
     from ..conversation._store.retirement import VIEWER_CLOSE_PREFIX as CLOSE_PREFIX
     with holder._read_ctx() as conn:
-        stored = conn.execute('SELECT key, value FROM state_meta WHERE key LIKE ?', (CLOSE_PREFIX + '%',)).fetchall()
+        stored = conn.execute(f'SELECT key, value FROM state_meta WHERE key {_CLOSE_KEY}').fetchall()
     return [(key[len(CLOSE_PREFIX):], record) for key, record in stored]
 
 

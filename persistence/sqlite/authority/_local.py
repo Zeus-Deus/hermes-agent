@@ -123,9 +123,11 @@ def release_handed_off_receipts(holder, *, epoch, lanes):
     now holds (a source in *lanes*): any other refused receipt stays as it is, logged when it is touched."""
     def write(conn):
         _epoch(conn, epoch)
-        moved = {owner: (target, source) for owner, (target, source) in moved_receipts(conn).items()
-                 if source in lanes}
-        return hand_off_conversations(conn, moved)
+        # Start from the lanes' own rows: starting from the receipts parses every local chat's policy snapshot.
+        held = [row[0] for row in conn.execute(
+            f"SELECT id FROM sessions WHERE source IN ({','.join('?' * len(lanes))}) AND session_key IS NOT NULL",
+            tuple(sorted(lanes)))]
+        return hand_off_conversations(conn, moved_receipts(conn, held))
     return holder._execute_write(write)
 
 
