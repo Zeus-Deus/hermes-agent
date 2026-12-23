@@ -139,7 +139,8 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
   const subagentSummary = useStoreSelector($sessionSubagentSummaryById, map => (durableId ? map[durableId] : undefined))
   const retainedTodos = useSessionSlice($retainedTodosBySession, actionSessionId)
   const busy = useStore(view.$busy)
-  const previews = useSessionSlice($previewStatusBySession, sessionId)
+  // The route can already be B while the runtime still belongs to A: A's files never show under B.
+  const previews = useSessionSlice($previewStatusBySession, actionSessionId)
   const controlEntry = useSessionValue($sessionControlBySession, displaySessionId)
   const goalOwnerKey = useGoalDialogOwner(binding.goalStoredId, actionSessionId, binding.ownerRouteKey).ownerKey
 

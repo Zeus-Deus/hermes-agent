@@ -29,6 +29,7 @@ import { $sessionResumeRequest, type SessionResumeRequest, setResumeExhaustedSes
 import type { SessionProfileRoute } from '@/store/session-request-router'
 import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime, resumeRetryOwner } from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
+import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { useResumeReattach, useResumeStallReattach } from './use-resume-reattach'
 import {

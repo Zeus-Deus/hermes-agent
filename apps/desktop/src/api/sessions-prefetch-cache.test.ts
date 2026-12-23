@@ -73,6 +73,22 @@ describe('getLatestSessionMessages coalescing (HADESK-427)', () => {
     expect(hermesApi).toHaveBeenCalledTimes(2)
   })
 
+  it('keeps the press read when the click seeds the same chat again', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: 'seed' })
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: 'seed' })
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: 'consume' })
+    expect(hermesApi).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads again when the press was held past the handoff window', async () => {
+    hermesApi.mockResolvedValue(response())
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: 'seed' })
+    vi.advanceTimersByTime(2_001)
+    await getLatestSessionMessages('sess-cache', undefined, { handoff: 'seed' })
+    expect(hermesApi).toHaveBeenCalledTimes(2)
+  })
+
   it('consumes an in-flight seed so a third read goes to the network', async () => {
     const pending = deferred<never>()
     hermesApi.mockReturnValueOnce(pending.promise)

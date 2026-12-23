@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { composerFloatingPill } from '@/components/chat/composer-dock'
 import { useOnboardingChatActive } from '@/components/onboarding/first-run/assembly'
 import { ProfileGlyph } from '@/components/ui/profile-glyph'
@@ -17,6 +18,10 @@ import {
 } from '@/store/profile'
 import { $profileSwitchPending } from '@/store/profile-switch-state'
 import { knownOwnerForSession } from '@/store/session-states'
+
+/** Every warm chat switch re-homes the gateway for a few frames. Naming the
+ *  target that briefly grows the composer and lays the transcript out twice. */
+export const SEND_TARGET_DELAY_MS = 500
 
 /** Activity comes from the switch; its assurance comes from Send's owner. */
 export function useSwitchSendTarget(): null | string {
@@ -45,7 +50,8 @@ export function useSwitchSendTarget(): null | string {
 
 /**
  * While a profile switch is in flight, name the destination Send captures,
- * not the older activation that may still hold the gateway mutex. Tiles keep
+ * not the older activation that may still hold the gateway mutex. A switch that
+ * settles within SEND_TARGET_DELAY_MS stays silent. Tiles keep
  * their own backend and first-run onboarding suppresses switch chrome.
  */
 export function SendTargetHint() {
@@ -53,8 +59,10 @@ export function SendTargetHint() {
   const target = useSwitchSendTarget()
   const colors = useStore($profileColors)
   const onboarding = useOnboardingChatActive()
+  // Keyed on activity, not the name: a retarget updates a visible hint at once.
+  const slow = useDelayedLoading(Boolean(target), SEND_TARGET_DELAY_MS)
 
-  if (!target || onboarding) {
+  if (!target || !slow || onboarding) {
     return null
   }
 

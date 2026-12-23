@@ -372,15 +372,16 @@ describe('transcript row identity', () => {
 
     await waitFor(() => expect(container.textContent).toContain('Cut by the steer page-boundary'))
     expect(foldsOpen(container)).toEqual(['false', 'false'])
-    expect(container.textContent).not.toContain('First echo.')
+    // Prose stays in view; only the calls fold.
+    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
 
     fireEvent.click(workFoldToggle(container)!)
-    expect(container.textContent).toContain('First echo.')
+    expect(container.querySelectorAll('[data-tool-row]').length).toBeGreaterThan(0)
 
     rerender(<Harness messages={messages} />)
     await waitFor(() => expect(container.textContent).toContain('run two echoes page-boundary'))
     expect(foldsOpen(container)).toEqual(['true', 'false'])
-    expect(container.textContent).toContain('First echo.')
+    expect(container.querySelectorAll('[data-tool-row]').length).toBeGreaterThan(0)
     expect(container.textContent).toContain('Both echoes ran page-boundary')
     fireEvent.click(workFoldToggle(container)!)
   })

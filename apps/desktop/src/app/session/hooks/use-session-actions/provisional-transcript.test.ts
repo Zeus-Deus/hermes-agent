@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { SessionMessagesResponse } from '@/hermes'
 import { $messages, setMessages } from '@/store/session'
@@ -22,7 +22,25 @@ const page = {
   session_id: 's1'
 } as unknown as SessionMessagesResponse
 
-afterEach(() => setMessages([]))
+// The paint waits for the next frame, so the click's own commit is on screen first.
+const frames: FrameRequestCallback[] = []
+
+async function nextFrame() {
+  await Promise.resolve()
+  frames.splice(0).forEach(run => run(0))
+  await new Promise(done => setTimeout(done))
+}
+
+beforeEach(() => {
+  frames.length = 0
+  vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => frames.push(run))
+  vi.stubGlobal('window', globalThis)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  setMessages([])
+})
 
 describe('paintEarlyRead', () => {
   it('paints the click-time read when the owner did not change', async () => {
@@ -33,6 +51,8 @@ describe('paintEarlyRead', () => {
     read.resolve(page)
     await read.promise
     await Promise.resolve()
+    expect($messages.get()).toEqual([])
+    await nextFrame()
 
     expect($messages.get().map(message => message.role)).toEqual(['user'])
   })
@@ -46,7 +66,21 @@ describe('paintEarlyRead', () => {
     provisional.paint(ownerB)
     read.resolve(page)
     await read.promise
+    await nextFrame()
+
+    expect($messages.get()).toEqual([])
+  })
+
+  it('leaves the paint to the resume once that has taken over before the frame', async () => {
+    const read = deferredRead()
+    const provisional = provisionalTranscriptPaint('s1', () => true)
+    const close = paintEarlyRead(provisional, ownerA, { promise: read.promise, scope: ownerA }, 's1')
+
+    read.resolve(page)
+    await read.promise
     await Promise.resolve()
+    close()
+    await nextFrame()
 
     expect($messages.get()).toEqual([])
   })

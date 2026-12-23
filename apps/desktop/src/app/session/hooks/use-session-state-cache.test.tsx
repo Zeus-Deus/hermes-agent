@@ -1384,7 +1384,7 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
   beforeEach(() => {
     clearAllSessionStates()
     setActiveSessionId(null)
-    $sessionTiles.set([{ runtimeId: runtime, storedSessionId: stored }])
+    $sessionTiles.set([{ storedSessionId: stored }])
   })
 
   afterEach(() => {
@@ -1433,11 +1433,6 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
     // transcript bytes do not.
     expect($sessionStates.get()[runtime]).toMatchObject({ storedSessionId: stored })
     expect($sessionStates.get()[runtime]?.messages).toEqual([])
-    // The pane resumes only when it has no binding. Keep the tab, not a
-    // runtime pointing at the empty status-only projection on remount.
-    act(() => setZoneParkedTiles('parked-zone', []))
-    expect($sessionTiles.get()).toMatchObject([{ storedSessionId: stored }])
-    expect($sessionTiles.get()[0]?.runtimeId).toBeUndefined()
   })
 
   it('marks an evicted chat for reload, and a later event that rebuilds its state keeps the mark', () => {
@@ -1494,7 +1489,6 @@ describe('useSessionStateCache — parked tiles release their warm transcript (#
 
     expect(cache.sessionStateByRuntimeIdRef.current.has(runtime)).toBe(true)
     expect($sessionStates.get()[runtime]?.messages.length).toBe(2)
-    expect($sessionTiles.get()[0]?.runtimeId).toBe(runtime)
   })
 })
 

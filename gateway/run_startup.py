@@ -257,14 +257,9 @@ class GatewayStartupMixin:
             )
         # Best effort, after the required probes and outside the inbound gate (nothing awaits it): the
         # OpenAI SDK import + platform headers the first chat's request would otherwise pay (~2 s cold).
-        self._sdk_warmup_task = asyncio.ensure_future(self._finish_boot_warmup_later())
-
-    async def _finish_boot_warmup_later(self) -> None:
-        """The off-gate tail, after the hold a Desktop or service gateway asks for."""
-        from agent.turn_preload import finish_boot_warmup
-        if self._sdk_warmup_delay_secs > 0:
-            await asyncio.sleep(self._sdk_warmup_delay_secs)
-        await self._run_boot_probe_in_launch_scope(finish_boot_warmup)
+        from agent.turn_preload import finish_boot_warmup_after
+        self._sdk_warmup_task = asyncio.ensure_future(
+            finish_boot_warmup_after(self._sdk_warmup_delay_secs, self._run_boot_probe_in_launch_scope))
 
     async def _await_startup_warmup(self) -> None:
         """Bounded wait for the boot warm-up. On timeout the gate opens anyway (availability outranks

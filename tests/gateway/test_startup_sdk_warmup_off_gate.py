@@ -61,7 +61,7 @@ def test_a_held_back_warmup_leaves_the_first_seconds_to_the_client_then_runs(mon
 
     monkeypatch.setattr(gateway_run, "_warm_turn_machinery_sync", lambda: order.append("required") or 1)
     monkeypatch.setattr(process_bootstrap, "warm_openai_sdk", lambda: order.append("sdk"))
-    monkeypatch.setattr("gateway.run_startup.asyncio.sleep", held)
+    monkeypatch.setattr("agent.turn_preload.asyncio.sleep", held)
 
     async def drive() -> None:
         runner = _Runner()

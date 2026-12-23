@@ -472,6 +472,28 @@ export function useThreadResizePin({
       !isTimelineJumping(el) &&
       !stickState.animation
 
+    // The bottom can move again before Chrome delivers our queued pin:
+    // a token wraps, a prepend lands, or the Tasks tray takes viewport
+    // height. Keep the old metrics for ResizeObserver in all three cases.
+    // An upward gesture breaks the lock synchronously; allow 1px rounding.
+    const bottomMovedPastPin = (top: number, next: ThreadScrollRestoreResizeMetrics) => {
+      const previousBottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, previousResizeMetrics)
+
+      return (
+        !hold.active &&
+        !activePress &&
+        !pendingInput() &&
+        !isTimelineJumping(el) &&
+        stickState.isAtBottom &&
+        liveScrollStateRef.current.kind === 'bottom' &&
+        next.clientHeight > 0 &&
+        next.clientHeight <= previousResizeMetrics.clientHeight &&
+        next.clearanceHeight === previousResizeMetrics.clearanceHeight &&
+        top >= previousBottom - 1 &&
+        threadScrollTargetTop(THREAD_SCROLL_BOTTOM, next) > previousBottom
+      )
+    }
+
     const update = () => {
       const nextResizeMetrics = resizeMetrics()
 
@@ -483,28 +505,12 @@ export function useThreadResizePin({
         return
       }
 
-      // The bottom can move again before Chrome delivers our queued pin:
-      // a token wraps, a prepend lands, or the Tasks tray takes viewport
-      // height. Keep the old metrics for ResizeObserver in all three cases.
-      // An upward gesture breaks the lock synchronously; allow 1px rounding.
-      const previousBottom = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, previousResizeMetrics)
-      if (
-        !hold.active &&
-        !activePress &&
-        !pendingInput() &&
-        !isTimelineJumping(el) &&
-        stickState.isAtBottom &&
-        liveScrollStateRef.current.kind === 'bottom' &&
-        nextResizeMetrics.clientHeight > 0 &&
-        nextResizeMetrics.clientHeight <= previousResizeMetrics.clientHeight &&
-        nextResizeMetrics.clearanceHeight === previousResizeMetrics.clearanceHeight &&
-        top >= previousBottom - 1 &&
-        threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics) > previousBottom
-      ) {
+      if (bottomMovedPastPin(top, nextResizeMetrics)) {
         lastTop = top
 
         return
       }
+
       if (loadSettledRef.current && !isHistorical && !isEditing(el)) {
         trackReader(nextResizeMetrics, top)
       }
@@ -547,6 +553,18 @@ export function useThreadResizePin({
       !restoringReply?.() &&
       shouldReapplyFrozenThreadScrollOffset(state, settled, previousResizeMetrics, next)
 
+    const resizeKeepsBottom = (next: ThreadScrollRestoreResizeMetrics) =>
+      !hold.active &&
+      !isTimelineJumping(el) &&
+      liveScrollStateRef.current.kind === 'bottom' &&
+      resizeShouldPinBottom(el, previousResizeMetrics, next, {
+        // A warm run's tray can resize just the viewport between restore
+        // frames. Don't let backfill inherit that gap as a reading offset.
+        followViewport: !isHistorical && (loadSettledRef.current || settleActiveRef?.current === true),
+        isSelecting,
+        running: isRunningRef.current
+      })
+
     const onResize = () => {
       const width = el.clientWidth
       const reflowed = previousWidth !== width
@@ -580,18 +598,7 @@ export function useThreadResizePin({
       // who scrolled up is never pinned: after a prepend lands them at their
       // offset, this callback can run before that write's scroll event, and
       // the new scrollTop against the old height reads as "at the bottom".
-      if (
-        !hold.active &&
-        !isTimelineJumping(el) &&
-        liveScrollStateRef.current.kind === 'bottom' &&
-        resizeShouldPinBottom(el, previousResizeMetrics, nextResizeMetrics, {
-          // A warm run's tray can resize just the viewport between restore
-          // frames. Don't let backfill inherit that gap as a reading offset.
-          followViewport: !isHistorical && (loadSettledRef.current || settleActiveRef?.current === true),
-          isSelecting,
-          running: isRunningRef.current
-        })
-      ) {
+      if (resizeKeepsBottom(nextResizeMetrics)) {
         const pinnedTop = threadScrollTargetTop(THREAD_SCROLL_BOTTOM, nextResizeMetrics)
 
         if (pinnedTop !== top) {

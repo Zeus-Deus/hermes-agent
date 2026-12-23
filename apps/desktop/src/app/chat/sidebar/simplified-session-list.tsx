@@ -18,6 +18,7 @@ import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
 import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
+import { seedTranscriptRead } from '@/app/session/hooks/use-session-actions/seed-transcript-read'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
@@ -364,13 +365,21 @@ function beginRowGesture(input: {
   event: PointerEvent<HTMLDivElement>
   onSessionDrag: () => void
   reorderHandle?: HTMLAttributes<HTMLElement>
+  row: SessionInfo
 }): void {
   if (input.event.button !== 0 || !shellOwnsPress(input.event) || input.event.pointerType === 'touch') {
     return
   }
 
   // The ⋯ cluster keeps its own press, as the classic row's does (session-row.tsx).
-  if (input.carryable && !(input.event.target as HTMLElement).closest('.portal-row-action')) {
+  const onAction = Boolean((input.event.target as HTMLElement).closest('.portal-row-action'))
+
+  // A press is nearly always a click: read the chat's messages while the button is still down.
+  if (!onAction && !input.row.provisional) {
+    seedTranscriptRead(input.row.id, input.row)
+  }
+
+  if (input.carryable && !onAction) {
     // Esc belongs to both drags: hand it to the list's before the session takes it.
     if (input.reorderHandle) {
       handEscapeToListDrag()
@@ -851,7 +860,8 @@ function StoredSessionRow({
                 pins: false
               }
             ),
-          reorderHandle: sortable?.dragHandleProps
+          reorderHandle: sortable?.dragHandleProps,
+          row
         })
       }
       ref={attachRow}

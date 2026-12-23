@@ -94,10 +94,20 @@ export function paintEarlyRead(
   let open = true
   provisional.paint(scope)
   void hoisted?.promise.then(page => {
-    if (page && open && (!page.session_id || page.session_id === listedSessionId)) {
-      // Paint under the scope the read came from, so the painter can reject a superseded owner.
-      provisional.paintRead(hoisted.scope, toChatMessages(page.messages))
+    if (!page || (page.session_id && page.session_id !== listedSessionId)) {
+      return
     }
+
+    // A read started on the press can land with the click's own commit. Let that reach the screen
+    // first: rows added in the same frame make one long task.
+    requestAnimationFrame(() =>
+      window.setTimeout(() => {
+        if (open) {
+          // Paint under the scope the read came from, so the painter can reject a superseded owner.
+          provisional.paintRead(hoisted.scope, toChatMessages(page.messages))
+        }
+      })
+    )
   })
 
   return () => {

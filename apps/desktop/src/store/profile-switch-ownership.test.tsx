@@ -38,7 +38,7 @@ vi.mock('@/store/starmap', async original => ({
 vi.mock('@/components/onboarding/first-run/assembly', () => ({ useOnboardingChatActive: () => false }))
 
 import { ChatSwitchIndicator, SWITCH_STALLED_MS } from '@/app/chat/chat-switch-indicator'
-import { SendTargetHint, useSwitchSendTarget } from '@/app/chat/composer/send-target-hint'
+import { SEND_TARGET_DELAY_MS, SendTargetHint, useSwitchSendTarget } from '@/app/chat/composer/send-target-hint'
 import { useFreshSessionRequest } from '@/app/contrib/wiring-effects'
 import { useSessionActions } from '@/app/session/hooks/use-session-actions'
 import {
@@ -214,9 +214,9 @@ describe('switch assurances follow the send owner', () => {
     let sending: Promise<{ params: Record<string, unknown> }> | undefined
 
     try {
+      vi.useFakeTimers()
       act(() => selectProfile('alpha'))
       await vi.waitFor(() => expect(fixture.ensureProfile).toHaveBeenCalledWith('alpha'))
-      vi.useFakeTimers()
       act(() => selectProfile('beta'))
       act(() => vi.advanceTimersByTime(SWITCH_STALLED_MS))
       expect($gatewaySwapTarget.get()).toBe('alpha')
@@ -240,6 +240,26 @@ describe('switch assurances follow the send owner', () => {
     expect(request).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'beta' }))
     await vi.waitFor(() => expect($profileSwitchPending.get()).toBeNull())
     expect($activeGatewayProfile.get()).toBe('beta')
+  })
+
+  it('stays silent through a warm chat switch and names the owner once the switch is slow', () => {
+    const hint = () => view.container.querySelector('[data-slot="composer-send-target"]')
+    setSessionOwnerHint('stored-existing', { connectionId: 'homelab', profile: 'ops' })
+    setSelectedStoredSessionId('stored-existing')
+    vi.useFakeTimers()
+    const view = render(<SwitchChrome />)
+
+    // Every warm switch re-homes the gateway for a moment, even within one profile.
+    act(() => $gatewaySwapTarget.set('ops'))
+    expect(hint()).toBeNull()
+    act(() => vi.advanceTimersByTime(SEND_TARGET_DELAY_MS - 1))
+    act(() => $gatewaySwapTarget.set(null))
+    act(() => vi.advanceTimersByTime(SEND_TARGET_DELAY_MS))
+    expect(hint()).toBeNull()
+
+    act(() => $gatewaySwapTarget.set('ops'))
+    act(() => vi.advanceTimersByTime(SEND_TARGET_DELAY_MS))
+    expect(hint()?.textContent).toContain('ops')
   })
 
   it('uses an exact registry draft and an existing session owner instead of either switch target', async () => {

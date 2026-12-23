@@ -1038,8 +1038,11 @@ export function getLatestSessionMessages(
         return cached.promise
       }
 
-      if (handoff === 'consume' && cached.handoff) {
-        latestMessagesPrefetch.delete(prefetchKey)
+      if (cached.handoff) {
+        // The click seeds again after the press did: keep the one read for the resume.
+        if (handoff === 'consume') {
+          latestMessagesPrefetch.delete(prefetchKey)
+        }
 
         return cached.promise
       }

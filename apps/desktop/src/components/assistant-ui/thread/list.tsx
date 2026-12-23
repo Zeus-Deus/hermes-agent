@@ -40,7 +40,6 @@ import {
   threadScrollEndTolerance,
   type ThreadScrollState,
   threadScrollStateFromMetrics,
-  threadScrollStorageKey,
   threadScrollTargetTop
 } from '@/store/thread-scroll'
 import { isSecondaryWindow } from '@/store/windows'
@@ -57,7 +56,6 @@ import { responseMessageRole, ResponseMessages } from './response-group'
 import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
 import {
   holdRestoreSwitching,
-  holdSessionSwitching,
   landedAtBottom,
   releaseHiddenTranscriptCaret,
   scrollRestoreNeedsMask
@@ -74,7 +72,8 @@ import { useScrollbackRelease } from './use-scrollback-release'
 import { useStickyPromptClip } from './use-sticky-prompt-clip'
 import { useThreadBottomFollow } from './use-thread-bottom-follow'
 import { hasInlineEditor, useThreadResizePin } from './use-thread-resize-pin'
-import { useThreadRunStartSnap } from './use-thread-run-start-snap'
+import { shouldSnapOnRunStart, useThreadRunStartSnap } from './use-thread-run-start-snap'
+import { useThreadLoadingMask, useThreadScrollFlush, useThreadScrollStorageKey } from './use-thread-scroll-owner'
 import { useTimelineReveal } from './use-timeline-reveal'
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useTranscriptSelector } from './use-transcript-selector'
@@ -787,49 +786,6 @@ function useTranscriptBackfill({
   }, [anchorBeforePrepend, hasGroups, hiddenCount, leftRows, paneBudget, renderBudget, setRenderBudget, settleActiveRef])
 }
 
-// Bind persistence to this transcript, not whichever Bot most recently
-// changed the global profile. Visibility changes do not transfer ownership.
-function useThreadScrollStorageKey(sessionKey: string | null | undefined, scrollProfile: string | undefined): string {
-  const [scrollOwner, setScrollOwner] = useState(() => ({
-    sessionKey,
-    profile: scrollProfile,
-    storageKey: threadScrollStorageKey(scrollProfile)
-  }))
-
-  if (scrollOwner.sessionKey !== sessionKey || scrollOwner.profile !== scrollProfile) {
-    setScrollOwner({ sessionKey, profile: scrollProfile, storageKey: threadScrollStorageKey(scrollProfile) })
-  }
-
-  return scrollOwner.storageKey
-}
-
-function useThreadScrollFlush(
-  sessionKey: string | null | undefined,
-  scrollStorageKey: string,
-  loadSettledRef: RefObject<boolean>,
-  restoredContentKeyRef: RefObject<string | null | undefined>,
-  liveScrollStateRef: RefObject<ThreadScrollState>
-): void {
-  // Persist the live position on app close, so a reading position survives a
-  // quit without a session switch (the switch cleanup only runs on
-  // committed switches). Guarded by the same restored-content gate AND the
-  // settled gate — a close mid-settle must not persist transient clamped
-  // metrics.
-  useEffect(() => {
-    const storageKey = scrollStorageKey
-
-    const flush = () => {
-      if (sessionKey && loadSettledRef.current && restoredContentKeyRef.current === sessionKey) {
-        saveThreadScrollPosition(sessionKey, liveScrollStateRef.current, storageKey)
-      }
-    }
-
-    window.addEventListener('beforeunload', flush)
-
-    return () => window.removeEventListener('beforeunload', flush)
-  }, [liveScrollStateRef, loadSettledRef, restoredContentKeyRef, scrollStorageKey, sessionKey])
-}
-
 // Reading intent lasts until restore is cancelled by input or replaced by a jump.
 // Both a live runStart event and the initial isRunning snapshot may arrive
 // before history backfill, when the clamped viewport looks near the bottom.
@@ -860,18 +816,6 @@ function useRunningRestore(
       cancelRestoreRef.current?.()
     }
   }, [cancelRestoreRef, hasGroups, isRunning, restoringReply, sessionKey])
-}
-
-function useThreadLoadingMask(scrollRef: RefObject<HTMLElement | null>, paneVisible: boolean, sessionLoading: boolean) {
-  // The load phase of a switch: the route names a session whose transcript
-  // has not arrived. The restore loop above takes over the marker when it does.
-  useLayoutEffect(() => {
-    if (!sessionLoading || !paneVisible) {
-      return
-    }
-
-    return holdSessionSwitching(scrollRef.current)
-  }, [paneVisible, scrollRef, sessionLoading])
 }
 
 function isScrollbackReleaseBusy(
