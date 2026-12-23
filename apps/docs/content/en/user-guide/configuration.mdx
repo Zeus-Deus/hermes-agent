@@ -458,6 +458,14 @@ clear it for one of them, run `choom -n 200 -p <pid>`.
 To give background workers less, set `TERMINAL_LOCAL_MEMORY_MAX_MB` (a whole number of MiB, at
 least 64) in the `.env` file. It can only lower the limit, never raise it.
 
+#### CPU share for commands and workers
+
+Commands, cron workers and kanban workers started in their own scope get a CPU share of 20
+(`CPUWeight=20`), against the default 100 of the gateway and the desktop app. This only matters while
+the machine is full: the app and the gateway then go first, and otherwise a command may still use every
+core. Workers that run a chat's turn (`gateway.detached_workers`) keep the default share. Where no scope
+can be created, commands share the gateway's CPU as before.
+
 #### `terminal.home_mode`
 
 | Mode | Host installs | Containers | Tradeoff |

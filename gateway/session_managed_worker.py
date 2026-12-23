@@ -802,7 +802,8 @@ def _worker_launch(authority, row, policy):
     from gateway.systemd_scope import restart_safe_gateway_child_argv, systemd_user_bus_env
     dispatch = restart_safe_gateway_child_argv(argv, unit_suffix='mw-' + row['admission_id'][:12],
                                                require_restart_safe_scope=False,
-                                               degraded_consequence=_UNSCOPED_DETACH_CONSEQUENCE)
+                                               degraded_consequence=_UNSCOPED_DETACH_CONSEQUENCE,
+                                               yield_cpu=False)  # someone is waiting for this turn
     if dispatch.mode != 'scoped':
         return argv, env, dispatch.mode == 'in_process'
     probed = systemd_user_bus_env()
