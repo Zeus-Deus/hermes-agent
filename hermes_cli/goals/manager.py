@@ -1432,6 +1432,7 @@ class GoalManager:
         if reset_budget is not False:
             self._state.round += 1
             self._state.edited_round_key = ""
+            self._state.consecutive_transport_failures = self._state.consecutive_parse_failures = 0
             if reset_budget or max_turns or self._state.turns_used >= self._state.max_turns:
                 self._state.turns_used = 0
         return self._save()
