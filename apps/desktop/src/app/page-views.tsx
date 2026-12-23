@@ -3,6 +3,7 @@
  * overlays) shares one chunk promise, and so the shell can warm them before they are clicked.
  */
 import { lazyView } from '@/lib/lazy-view'
+import { $sessionsLoading } from '@/store/session'
 import { $portalShell } from '@/store/shell-variant'
 
 export const AgentsView = lazyView(async () => (await import('./agents')).AgentsView)
@@ -19,57 +20,73 @@ export const SettingsView = lazyView(async () => (await import('./agent-settings
 export const StarmapView = lazyView(async () => (await import('./starmap')).StarmapView)
 export const WebhooksView = lazyView(async () => (await import('./webhooks')).WebhooksView)
 
-/** Each global rail destination's chunks (and the reads its page lays out from), keyed by rail area. */
-const RAIL_PAGE_PRELOADS: Record<string, (() => Promise<unknown>)[]> = {
+type Preload = () => Promise<unknown>
+
+/** Each global rail destination's chunks, keyed by rail area. */
+const RAIL_PAGE_CHUNKS: Record<string, Preload[]> = {
   profiles: [
     ProfilesView.preload,
     async () => (await import('./profiles')).preloadAgentDirectory(),
     SettingsView.preload,
-    async () => (await import('./agent-settings/entry')).preloadAgentSettingsView(),
-    // The landing agent's Overview reads too, so its page paints with data, not placeholders.
-    async () => (await import('./agent-settings/overview-queries')).prefetchLandingAgentOverview()
+    async () => (await import('./agent-settings/entry')).preloadAgentSettingsView()
   ],
-  // Connections and Capabilities read lists before they can lay out; warm those too.
-  connections: [
-    ConnectionsView.preload,
-    async () => (await import('./capabilities/prefetch')).prefetchCapabilitiesInventory()
-  ],
-  capabilities: [
-    CapabilitiesView.preload,
-    async () => (await import('./capabilities/prefetch')).prefetchCapabilitiesInventory()
-  ],
+  connections: [ConnectionsView.preload],
+  capabilities: [CapabilitiesView.preload],
   // Only the chunk: the item index reads chat transcripts, which waits until Library opens (it paints
   // the kept index at once and refreshes it from there).
   artifacts: [ArtifactsView.preload],
-  cron: [
-    CronView.preload,
-    // A delete a closed or crashed window was holding (Routines' Undo) is finished on the next launch.
-    async () => (await import('./routines/routine-held-delete')).commitAbandonedRoutineDeletes()
-  ],
+  cron: [CronView.preload],
   inbox: [InboxView.preload],
   messaging: [MessagingView.preload],
   settings: [SettingsView.preload]
 }
 
-/** In likely-click order. */
-const RAIL_PRELOADS = Object.values(RAIL_PAGE_PRELOADS).flat()
+const readCapabilities: Preload = async () =>
+  (await import('./capabilities/prefetch')).prefetchCapabilitiesInventory()
+
+/** The backend work behind those pages, keyed the same way. */
+const RAIL_PAGE_READS: Record<string, Preload[]> = {
+  // The landing agent's Overview reads too, so its page paints with data, not placeholders.
+  profiles: [async () => (await import('./agent-settings/overview-queries')).prefetchLandingAgentOverview()],
+  // Connections and Capabilities read lists before they can lay out; warm those too.
+  connections: [readCapabilities],
+  capabilities: [readCapabilities],
+  // A delete a closed or crashed window was holding (Routines' Undo) is finished on the next launch.
+  cron: [async () => (await import('./routines/routine-held-delete')).commitAbandonedRoutineDeletes()]
+}
 
 /** Warm one rail destination now (the pointer is on its button, or focus is), so a click that lands
  *  before the idle warm-up reached it still paints its page at once. */
 export function preloadRailPage(area: string): void {
-  for (const run of RAIL_PAGE_PRELOADS[area] ?? []) {
+  for (const run of [...(RAIL_PAGE_CHUNKS[area] ?? []), ...(RAIL_PAGE_READS[area] ?? [])]) {
     // A failed warm-up is not an error: the click that needs the page loads it again.
     run().catch(() => undefined)
   }
 }
 
 /**
- * Warm the rail destinations one idle slice at a time, so a click paints its page in the next
- * frame instead of waiting on a chunk fetch, its evaluation and React's Suspense reveal delay.
- * Returns a canceller.
+ * Warm the rail destinations one idle slice at a time, in likely-click order, so a click paints its
+ * page in the next frame instead of waiting on a chunk fetch, its evaluation and React's Suspense
+ * reveal delay. The backend reads wait until the first chat list settled: at launch they hold its
+ * worker threads while the person is waiting for that list. Returns a canceller.
  */
 export function preloadRailPagesWhenIdle(): () => void {
-  const queue = [...RAIL_PRELOADS]
+  const cancelChunks = runWhenIdle(Object.values(RAIL_PAGE_CHUNKS).flat())
+  let cancelReads = () => {}
+
+  const stopWaiting = onceChatListSettled(() => {
+    cancelReads = runWhenIdle([...new Set(Object.values(RAIL_PAGE_READS).flat())])
+  })
+
+  return () => {
+    cancelChunks()
+    stopWaiting()
+    cancelReads()
+  }
+}
+
+/** Run `queue` in order, one task per idle slice. Returns a canceller. */
+function runWhenIdle(queue: Preload[]): () => void {
   let cancelled = false
 
   let cancelSlice = () => {}
@@ -91,6 +108,24 @@ export function preloadRailPagesWhenIdle(): () => void {
     cancelled = true
     cancelSlice()
   }
+}
+
+/** Call `run` once the chat list load in flight ends, loaded or failed; now if none is. */
+function onceChatListSettled(run: () => void): () => void {
+  if (!$sessionsLoading.get()) {
+    run()
+
+    return () => {}
+  }
+
+  const stop = $sessionsLoading.listen(loading => {
+    if (!loading) {
+      stop()
+      run()
+    }
+  })
+
+  return stop
 }
 
 /** Warms the rail destinations while this window renders the redesign, whose global rail they are.

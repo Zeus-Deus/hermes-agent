@@ -2,6 +2,7 @@ import { act, cleanup, render, screen } from '@testing-library/react'
 import { Suspense } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionsLoading } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import {
@@ -51,6 +52,7 @@ let nextId = 0
 beforeEach(() => {
   vi.clearAllMocks()
   idle.clear()
+  setSessionsLoading(false)
   vi.stubGlobal('requestIdleCallback', (task: () => void) => (idle.set(++nextId, task), nextId))
   vi.stubGlobal('cancelIdleCallback', (id: number) => idle.delete(id))
 })
@@ -151,6 +153,48 @@ describe('rail page preloading', () => {
     stop()
 
     expect(nested.directory).toHaveBeenCalled()
+  })
+
+  // The list is what the person waits for at launch; these reads are for pages nobody opened yet.
+  it('leaves the backend to the chat list first, then reads for the pages', async () => {
+    setSessionsLoading(true)
+    const stop = preloadRailPagesWhenIdle()
+    await drainIdle()
+
+    // Page code costs the backend nothing, so it is warm already.
+    expect(nested.directory).toHaveBeenCalled()
+    expect(nested.agentOverview).not.toHaveBeenCalled()
+    expect(nested.capabilities).not.toHaveBeenCalled()
+    expect(nested.routineDeletes).not.toHaveBeenCalled()
+
+    setSessionsLoading(false)
+    await drainIdle()
+    stop()
+
+    expect(nested.agentOverview).toHaveBeenCalled()
+    expect(nested.capabilities).toHaveBeenCalled()
+    expect(nested.routineDeletes).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads at once for a page the pointer is on, even while the list loads', async () => {
+    setSessionsLoading(true)
+    preloadRailPage('capabilities')
+    await act(async () => {
+      await vi.dynamicImportSettled()
+    })
+
+    expect(nested.capabilities).toHaveBeenCalled()
+  })
+
+  it('never reads for the pages once the shell unmounted during the list load', async () => {
+    setSessionsLoading(true)
+    const stop = preloadRailPagesWhenIdle()
+    await drainIdle()
+    stop()
+    setSessionsLoading(false)
+    await drainIdle()
+
+    expect(nested.capabilities).not.toHaveBeenCalled()
   })
 
   it('stops warming when the shell unmounts', async () => {

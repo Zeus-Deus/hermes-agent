@@ -10,7 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import HTTPException
-from starlette.responses import JSONResponse
+from starlette.requests import ClientDisconnect
+from starlette.responses import JSONResponse, Response
 
 HEADER = 'x-hermes-gateway-ticket'
 
@@ -309,5 +310,9 @@ async def authenticate_native_http(request):
             await _check_profile_scope(request, grant['profile_id'])
     except PermissionError:
         return JSONResponse({'detail': 'profile_scope_mismatch'}, status_code=403)
+    except ClientDisconnect:
+        # The app stopped waiting before a starved host read this request. Nobody gets the answer, so no
+        # route runs for it, and raising would report the dashboard as failing (DASHBOARD_HEALTH).
+        return Response(status_code=499)
     request.state.native_http_principal = grant
     return None
