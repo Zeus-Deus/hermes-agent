@@ -47,6 +47,8 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
         rows = authority_persistence(authority).messages.read_conversation(target, ConversationRequest(include_lineage=True))
         return target, [row.as_openai_message() for row in rows]
 
+    from gateway.session_runtime_workers import await_boot_warmup
+    await await_boot_warmup(runner)
     target, history = await asyncio.to_thread(load)
     if not history:
         return t('gateway.refine.nothing_yet')

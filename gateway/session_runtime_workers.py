@@ -16,6 +16,14 @@ def cancel_turn_warmup(runner):
         runner._turn_warmup_cancelled = True
 
 
+async def await_boot_warmup(runner):
+    """Hold a turn until the boot warm-up ends (bounded): READY no longer waits for it, and a turn on
+    cold machinery went out without its tools and context files (#99373)."""
+    task = getattr(runner, '_startup_warmup_task', None)
+    if isinstance(task, asyncio.Future) and not task.done():
+        await runner._await_startup_warmup()
+
+
 def executing_sessions(authority):
     for sid, live in getattr(authority, 'sessions', {}).items():
         execution = getattr(getattr(live, 'event_stream', None), 'execution', None) or {}

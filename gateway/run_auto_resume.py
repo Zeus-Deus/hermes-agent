@@ -164,6 +164,8 @@ class GatewayAutoResumeMixin:
 
     async def _delegation_auto_resume_watcher(self, interval: float = TICK_SECONDS) -> None:
         await asyncio.sleep(5)  # platforms connect and boot recovery runs first
+        from gateway.session_runtime_workers import await_boot_warmup
+        await await_boot_warmup(self)  # a continued child is an agent too
         while self._running:
             try:
                 await asyncio.to_thread(tick_profiles, self)

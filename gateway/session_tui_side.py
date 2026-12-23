@@ -17,6 +17,7 @@ import uuid
 
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
+from gateway.session_runtime_workers import await_boot_warmup
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -207,6 +208,7 @@ async def background(connection, ref, params):
     """``/bg <prompt>``: a fresh agent on the session's route runs the prompt to completion."""
     live, policy, text, task_id = _admit(connection, ref, params, 'bg', attachments=True)
     authority = connection.authority
+    await await_boot_warmup(authority.runner)
     text = await _side_text(authority, live, text)
     files = await _side_files(authority, params)
     holder = [None]
@@ -232,6 +234,7 @@ async def btw(connection, ref, params):
     (``agent/side_question.py``); the live history, FIFO and prompt cache stay untouched."""
     _live, policy, text, task_id = _admit(connection, ref, params, 'btw', attachments=True)
     authority = connection.authority
+    await await_boot_warmup(authority.runner)
     question = await _side_text(authority, _live, text)
     files = await _side_files(authority, params)
     # The resident agent's conversation (a cache-parity fork replays it); a session with no
@@ -304,6 +307,7 @@ async def preview_restart(connection, ref, params):
     live, policy, url, task_id = _admit(connection, ref, params, 'preview', required='url',
                                         optional=('cwd', 'context'))
     authority = connection.authority
+    await await_boot_warmup(authority.runner)
     cwd, context = (str(params.get(key) or '').strip() for key in ('cwd', 'context'))
     from gateway.session_local_recovery import transcript_target
     target = transcript_target(authority, ref)
