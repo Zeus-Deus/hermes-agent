@@ -155,9 +155,11 @@ export const TOP_EDGE_PX = 48
 
 /**
  * How many viewports above the fold scrolling up starts paging. The next step
- * then mounts before the reader reaches the edge, so it never stops the scroll.
+ * then mounts before the reader reaches the edge, so it does not stop the scroll.
+ * Each wheel event interrupts that mount: at 2, a fast wheel crossed the lead in
+ * about 0.4s while the step needed about 0.6s, and hit the edge.
  */
-export const EARLIER_LEAD_VIEWPORTS = 2
+export const EARLIER_LEAD_VIEWPORTS = 4
 
 export interface ShouldAutoShowEarlierInput {
   action: 'dom' | 'window' | null

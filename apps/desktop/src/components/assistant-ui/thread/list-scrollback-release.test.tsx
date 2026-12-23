@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
 
 import { SCROLLBACK_RELEASE_DELAY_MS, shouldReleaseScrollback } from './use-scrollback-release'
+import { BACKFILL_REST_MS } from './use-transcript-backfill'
 
 import { Thread } from '.'
 
@@ -99,6 +100,14 @@ async function settledGroupCount(container: HTMLElement): Promise<number> {
   return count
 }
 
+/** One pane page: a chat opened at its bottom fills it in once the reader pauses. */
+async function openedPage(container: HTMLElement): Promise<number> {
+  await settledGroupCount(container)
+  await waitMs(BACKFILL_REST_MS + 200)
+
+  return settledGroupCount(container)
+}
+
 async function scrollTo(viewport: HTMLElement, top: number) {
   viewport.scrollTop = top
   await act(async () => {
@@ -136,7 +145,7 @@ describe('scrolled-back pages are released at the live bottom', () => {
   it('drops the pages a reader scrolled back through once they settle back at the bottom', async () => {
     const { container } = render(<Harness messages={heavyTranscript(60)} />)
     const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
-    const page = await settledGroupCount(container)
+    const page = await openedPage(container)
 
     await readBack(viewport, container, 2)
     const scrolledBack = mountedGroups(container)
@@ -155,7 +164,7 @@ describe('scrolled-back pages are released at the live bottom', () => {
   it('keeps the pages while the reader is still up in the history', async () => {
     const { container } = render(<Harness messages={heavyTranscript(60)} />)
     const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
-    await settledGroupCount(container)
+    await openedPage(container)
 
     await readBack(viewport, container, 2)
     const scrolledBack = mountedGroups(container)
@@ -169,7 +178,7 @@ describe('scrolled-back pages are released at the live bottom', () => {
   it('keeps the pages while the reader holds a text selection, and releases them once it clears', async () => {
     const { container } = render(<Harness messages={heavyTranscript(60)} />)
     const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
-    const page = await settledGroupCount(container)
+    const page = await openedPage(container)
 
     await readBack(viewport, container, 2)
     const scrolledBack = mountedGroups(container)
