@@ -86,8 +86,13 @@ export function isBrowserHostedDesktop() {
  * The profile the renderer's gateway route starts on, before boot adopts its primary. A browser
  * host's boot adopts the profile its server runs as, and requests that name the tab's profile can
  * go out before that: on `default` they would name a profile a gateway launched as another one may
- * not serve, and it refuses them (`profile_mismatch`). Native Desktop starts on `default`.
+ * not serve, and it refuses them (`profile_mismatch`). Native Desktop starts on the local profile
+ * main says it boots on, else on `default`.
  */
 export function initialGatewayProfile(): string {
-  return isBrowserHostedDesktop() ? browserLaunchProfileOrDefault() : 'default'
+  if (isBrowserHostedDesktop()) {
+    return browserLaunchProfileOrDefault()
+  }
+
+  return (typeof window !== 'undefined' && window.hermesDesktop?.launchOwner?.profile) || 'default'
 }

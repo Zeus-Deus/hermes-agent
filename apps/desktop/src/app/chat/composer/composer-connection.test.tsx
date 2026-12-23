@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n/context'
 import { $backendTransitions } from '@/store/backend-transition'
+import { completeDesktopBoot, setDesktopBootStep } from '@/store/boot'
 import { $resumeExhaustedSessionId, setGatewayState } from '@/store/session'
+import { $openedOnSavedChats } from '@/store/sidebar-snapshot'
 
 import { useChatConnectionStatus } from '../connection-status'
 
@@ -21,6 +23,7 @@ afterEach(() => {
   vi.useRealTimers()
   $backendTransitions.set({})
   $resumeExhaustedSessionId.set(null)
+  $openedOnSavedChats.set(false)
   setGatewayState('open')
 })
 
@@ -41,6 +44,25 @@ describe('useComposerConnection with this chat’s own machine down', () => {
 
     expect(result.current.disabled).toBe(true)
     expect(result.current.inputDisabled).toBe(false)
+    expect(result.current.reconnecting).toBe(true)
+  })
+
+  it('says starting, not reconnecting, while a window that opened on its saved chats waits for its first backend', () => {
+    setGatewayState('connecting')
+    setDesktopBootStep({ message: 'boot', phase: 'renderer.boot', progress: 8 })
+    $openedOnSavedChats.set(true)
+
+    // Second render: the backend answered and its socket is still being dialed.
+    const { rerender, result } = renderHook(({ dialing }) => useComposerConnection(true, null, dialing), {
+      initialProps: { dialing: false }
+    })
+
+    expect(result.current).toMatchObject({ disabled: true, inputDisabled: false, reconnecting: false })
+    rerender({ dialing: true })
+    expect(result.current).toMatchObject({ disabled: true, inputDisabled: false, reconnecting: false })
+
+    // Once it has started, a lost connection is a reconnect.
+    act(() => completeDesktopBoot())
     expect(result.current.reconnecting).toBe(true)
   })
 

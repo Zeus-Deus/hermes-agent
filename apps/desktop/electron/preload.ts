@@ -26,6 +26,10 @@ const launchFlags: { localModels?: boolean; assumeFreshInstall?: boolean; launch
 // the built-in palette over the skin configured on this machine.
 const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 
+// The local profile this main window is about to boot on, or null (another machine, or another
+// kind of window): lets the first paint show that profile's saved chat list.
+const launchOwner = ipcRenderer.sendSync('hermes:launch-owner')
+
 // This machine's UI preferences store (#145213), read before the first paint so
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
@@ -55,6 +59,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   assumeFreshInstall: launchFlags?.assumeFreshInstall === true,
   // This app launch's id: the same in every window until the app quits.
   launchId: typeof launchFlags?.launchId === 'string' ? launchFlags.launchId : undefined,
+  launchOwner: typeof launchOwner?.profile === 'string' ? { profile: launchOwner.profile } : null,
   localSkin: localSkin && typeof localSkin === 'object' ? localSkin : null,
   uiPreferences: {
     snapshot: uiPreferencesSnapshot && typeof uiPreferencesSnapshot === 'object' ? uiPreferencesSnapshot : null,

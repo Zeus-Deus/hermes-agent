@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { computed } from 'nanostores'
 
 import {
   $backendTransitions,
@@ -6,12 +7,20 @@ import {
   changesBackend,
   transitionProfileKey
 } from '@/store/backend-transition'
+import { $desktopBoot } from '@/store/boot'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
+import { $openedOnSavedChats } from '@/store/sidebar-snapshot'
 
 import { shouldDisableComposerInput } from '../composer-utils'
 import { enterLocked } from '../paused-reply'
+
+/** A window that opened on its saved chats and still waits for its first backend: starting, not reconnecting. */
+const $startingOnSavedChats = computed(
+  [$openedOnSavedChats, $desktopBoot],
+  (opened, boot) => opened && boot.running
+)
 
 /** A typed draft hides the placeholder. Explain a blocked Enter without clearing it. */
 export function composerEnterGuard({ disabled, replyPaused, sessionLoading, notice, placeholder, loading, title, blockPendingPaste }: {
@@ -61,6 +70,7 @@ export function useComposerConnection(
   connectionUnusable = false
 ) {
   const gatewayState = useStore($gatewayState)
+  const starting = useStore($startingOnSavedChats)
   const activeProfile = useStore($activeGatewayProfile)
   const backendTransition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)]?.kind ?? null
 
@@ -71,7 +81,7 @@ export function useComposerConnection(
     // thing a retry cannot restore. Only an `open`-vs-disabled disagreement
     // (the connection atoms still converging) fails closed.
     inputDisabled: connectionUnusable ? false : shouldDisableComposerInput(gatewayDisabled, gatewayState),
-    reconnecting: gatewayState !== 'open' || connectionUnusable
+    reconnecting: !starting && (gatewayState !== 'open' || connectionUnusable)
   }
 }
 

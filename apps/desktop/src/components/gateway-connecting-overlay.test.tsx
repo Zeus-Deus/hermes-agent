@@ -230,6 +230,26 @@ it('never covers the shell while the app start dials a Cloud primary', async () 
   $connectionsRegistry.set(null)
 })
 
+// A window that opened on its saved chat list is usable while the local backend is still starting.
+it('never covers saved chats while the local backend starts, and stays away once it is up', async () => {
+  const { $openedOnSavedChats } = await import('@/store/sidebar-snapshot')
+  $openedOnSavedChats.set(true)
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+
+  try {
+    await act(async () => {
+      render(<GatewayConnectingOverlay />)
+    })
+    expect(loadingShown()).toBe(false)
+
+    await act(async () => setGatewayState('open'))
+    expect(loadingShown()).toBe(false)
+  } finally {
+    $openedOnSavedChats.set(false)
+  }
+})
+
 // The saved rows land a moment after the window renders (the registry IPC), while the app start's
 // first dial of an asleep or cold-starting Cloud primary is still out. The screen shown in that first
 // moment must leave once the rows name a Cloud primary, without waiting on the dial.

@@ -25,6 +25,7 @@ import { $onboardingDecided } from '@/store/onboarding-presence'
 import { $gatewayState } from '@/store/session'
 import { $decideExit as $guideDecideExit } from '@/store/setup-guide'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
+import { $openedOnSavedChats } from '@/store/sidebar-snapshot'
 import { isMainWindow } from '@/store/windows'
 
 // The wing the loading screen is drawn with (HADESK-464): the shipped `downstroke-bursts` preset —
@@ -200,7 +201,9 @@ export function GatewayConnectingOverlay() {
 
   // A Cloud primary is available asleep or waking: the app start renders the shell at once.
   const cloudPrimary = useIsCloudPrimary()
-  const connecting = !cloudPrimary && isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
+  // So does one that opened on its saved chat list.
+  const openedOnSavedChats = useStore($openedOnSavedChats)
+  const connecting = !cloudPrimary && !openedOnSavedChats && isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
 
   // Latches once we've actually shown the overlay, so the brief frame where
   // gatewayState flips to "open" (connecting -> false) before the exit phase

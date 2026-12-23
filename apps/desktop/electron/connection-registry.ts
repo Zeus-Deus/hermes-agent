@@ -667,6 +667,19 @@ export function resolveRegistryLocalRoute(
   return { delegate: true, poolKey: profileKey }
 }
 
+/** The primary names another machine. Mirrors the registry rung in resolveDesktopRemoteRoute;
+ *  an unreadable registry counts as local, like the boot that would follow it. */
+export function registryPrimaryIsRemote(read: () => ConnectionRegistry): boolean {
+  try {
+    const { connections, primary } = read()
+    const kind = connections.find(entry => entry.id === primary)?.kind
+
+    return kind === 'remote' || kind === 'cloud' || kind === 'ssh'
+  } catch {
+    return false
+  }
+}
+
 /**
  * Connection id for a registry dial. A missing id is not `registry.primary`:
  * substituting primary opens another SSH host when a scoped caller drops the

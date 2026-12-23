@@ -51,6 +51,10 @@ const PERSIST_DEBOUNCE_MS = 250
  *  never a skeleton, because rows are already on screen. */
 export const $sidebarSnapshotRefreshing = atom(false)
 
+/** This window opened with its saved chats on screen, before its backend answered. The connecting
+ *  screen stays away then: the shell is usable, and a chat clicked now opens once the socket does. */
+export const $openedOnSavedChats = atom(false)
+
 // Store listeners run during setSessions, before the refresh state changes. Keep
 // provenance on the row through local spreads, but out of JSON and live pages.
 const snapshotSource = Symbol('sidebarSnapshot')
@@ -761,17 +765,21 @@ export function installSidebarSnapshotBoot(): void {
 
   bootInstalled = true
 
-  // Only a resolved descriptor names a machine. Local cold boot publishes one
-  // within the same frame as the first paint; hydrating before that would paint
-  // the local cache into a window that is actually about to restore a remote
-  // gateway.
+  // Only a resolved descriptor names a machine, and a local cold boot has none until its backend
+  // is up, seconds later. Main answers sooner for the one case that is certain: this window boots
+  // on this computer. Without that answer nothing is painted, so a window about to restore a
+  // remote gateway never shows the local cache.
   observeConnection()
+
+  if (!connectionObserved && window.hermesDesktop?.launchOwner) {
+    connectionObserved = true
+  }
 
   if (connectionObserved) {
     const scope = currentSidebarSnapshotScope()
 
     if (scope) {
-      hydrateSidebarSnapshot(scope)
+      $openedOnSavedChats.set(hydrateSidebarSnapshot(scope) > 0)
     }
   }
 
@@ -825,4 +833,5 @@ export function _resetSidebarSnapshotForTests(): void {
   observedMachine = 'local'
   connectionObserved = false
   $sidebarSnapshotRefreshing.set(false)
+  $openedOnSavedChats.set(false)
 }

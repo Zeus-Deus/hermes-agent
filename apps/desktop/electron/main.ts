@@ -210,6 +210,7 @@ import {
   parseBackendScopeKey,
   reconcileAppliedGlobalConnection,
   registryDialConnectionId,
+  registryPrimaryIsRemote,
   registrySourceOwnsPrimaryBackend,
   rememberSshEnumeration,
   type ResolvedConnectionDescriptor,
@@ -355,6 +356,7 @@ import { INSTALL_STAMP, installShape } from './install-stamp'
 import type { InstallStamp } from './install-stamp'
 import { createKeepAwakeController } from './keep-awake-controller'
 import { launchBuildIdentity } from './launch-build-identity'
+import { registerLaunchOwnerIpc } from './launch-owner'
 import { applyLaunchProfileOverride, parseLaunchProfile } from './launch-profile'
 import { createLaunchedProfileHost } from './launched-profile-host'
 import { purgeLegacyPortalCookiesOnce } from './legacy-portal-cookie-purge'
@@ -9154,20 +9156,7 @@ function globalRemoteActive() {
   // that, or the local-entry routes delegate into a primary that now dials
   // remote — respawning the exact loopback children the resolver rung in
   // desktop-remote-route.ts eliminates.
-  return registryPrimaryIsRemote()
-}
-
-// True when the v2 registry PRIMARY names a non-local connection. Mirrors the
-// registry fallback rung in resolveDesktopRemoteRoute.
-function registryPrimaryIsRemote() {
-  try {
-    const registry = readDesktopConnectionsRegistry()
-    const entry = registry.connections.find(c => c.id === registry.primary)
-
-    return Boolean(entry && (entry.kind === 'remote' || entry.kind === 'cloud' || entry.kind === 'ssh'))
-  } catch {
-    return false
-  }
+  return registryPrimaryIsRemote(readDesktopConnectionsRegistry)
 }
 
 // True when the PRIMARY profile's backend resolves to a remote/cloud host —
@@ -15939,6 +15928,12 @@ ipcMain.on('hermes:logs:renderer-error', (_event, report) => {
 // Pre-paint payloads the preload reads synchronously: the local skin, and this
 // machine's shared UI preferences (#145213) — see local-skin.ts, ui-preferences.ts.
 registerLocalSkinIpc(ipcMain, HERMES_HOME, id => windowConnectionRoutes.get(id)?.profile, primaryProfileKey)
+registerLaunchOwnerIpc(ipcMain, id => mainWindow?.webContents.id === id, id => windowConnectionRoutes.get(id) ?? null, {
+  defaultRoute: desktopProfilePreferences.getDefault,
+  globalRemoteActive,
+  primaryProfile: primaryProfileKey,
+  profileHasRemoteOverride
+})
 registerMachineUiPreferences(HERMES_HOME, snapshot => {
   adoptShellPreference(snapshot.values)
   windowChrome.applyPreferences(snapshot.values)

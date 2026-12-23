@@ -501,6 +501,8 @@ declare global {
       assumeFreshInstall?: boolean
       /** Main-process fact: this app launch's id, the same in every window until the app quits. */
       launchId?: string
+      /** The local profile this main window boots on; null when it may open on another machine. */
+      launchOwner?: { profile: string } | null
       /** Sanitized local `display.skin`, available before any gateway connects. */
       localSkin?: { profile: string; skin: HermesSkin } | null
       /** This machine's shared UI preferences store (#145213): preload IPC natively,
