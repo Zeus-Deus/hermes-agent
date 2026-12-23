@@ -7,8 +7,8 @@ from hermes_cli import plugins_cmd
 from hermes_cli.plugins import get_plugin_manager
 from hermes_cli.tools_config import _get_platform_tools
 from tests.hermes_cli.plugin_worker_support import (
-    isolated_python as isolated_python,
-    plugin_world as plugin_world,
+    isolated_python,
+    plugin_world,
 )
 
 PLUGIN = "toggle-fixture"

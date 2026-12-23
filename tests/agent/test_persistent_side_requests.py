@@ -21,7 +21,7 @@ MESSAGES = [{"role": "system", "content": "sys"}, {"role": "user", "content": "g
 
 
 def _profile(monkeypatch, effort):
-    import hermes_cli.config as config
+    from hermes_cli import config
     monkeypatch.setattr(config, "load_config_readonly", lambda: {"agent": {"reasoning_effort": effort}})
 
 

@@ -13,9 +13,9 @@ from tui_gateway import command_discovery
 def _catalog(monkeypatch):
     from agent import skill_commands
     from hermes_cli import plugins
-    monkeypatch.setattr(skill_commands, "scan_skill_commands", lambda: {})
-    monkeypatch.setattr(plugins, "get_plugin_commands", lambda: {})
-    return command_discovery.command_catalog(load_cfg=lambda: {})
+    monkeypatch.setattr(skill_commands, "scan_skill_commands", dict)
+    monkeypatch.setattr(plugins, "get_plugin_commands", dict)
+    return command_discovery.command_catalog(load_cfg=dict)
 
 
 def test_catalog_keeps_the_gateway_clients_mouse_and_statusbar(monkeypatch):
@@ -32,8 +32,8 @@ def test_catalog_keeps_the_gateway_clients_mouse_and_statusbar(monkeypatch):
 
 def test_completions_never_offer_the_classic_only_words(monkeypatch):
     from agent import skill_bundles, skill_commands
-    monkeypatch.setattr(skill_commands, "get_interactive_skill_commands", lambda: {})
-    monkeypatch.setattr(skill_bundles, "get_skill_bundles", lambda: {})
+    monkeypatch.setattr(skill_commands, "get_interactive_skill_commands", dict)
+    monkeypatch.setattr(skill_bundles, "get_skill_bundles", dict)
     assert command_discovery.slash_completions("/mouse ")["items"] == []
     assert [i["text"] for i in command_discovery.slash_completions("/statusbar ")["items"]] == ["battery", "indicator"]
     assert command_discovery.slash_completions("/statusbar le")["items"] == []

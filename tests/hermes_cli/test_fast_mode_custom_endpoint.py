@@ -286,8 +286,8 @@ def test_tui_fast_toggle_stays_refused_without_opt_in(write_config):
 @pytest.mark.parametrize("tier,model", [("priority", "gpt-5.5"), ("ultrafast", "gpt-6.1-sol")])
 def test_tier_reaches_the_request_built_for_the_opted_in_endpoint(write_config, tier, model):
     """The override is the one a first-party route gets, so the unchanged request builders send it."""
-    import agent.transports.chat_completions  # noqa: F401  (registers the transport)
-    import agent.transports.codex  # noqa: F401
+    import agent.transports.chat_completions  # registers the transport
+    import agent.transports.codex
     from agent.transports import get_transport
 
     write_config("providers:\n" + _provider("fast-proxy", PROXY, "true", transport="responses"))

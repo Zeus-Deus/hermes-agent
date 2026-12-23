@@ -65,7 +65,7 @@ def _branch_history() -> list[dict]:
 
 
 def _title_response():
-    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"title": "%s"}' % GENERATED))])
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=f'{{"title": "{GENERATED}"}}'))])
 
 
 @pytest.mark.parametrize("outcome", ["generated", "manual_before", "manual_during", "failed", "disabled"])

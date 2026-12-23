@@ -273,7 +273,7 @@ def test_tui_and_desktop_fast_toggle_follow_the_catalog(write_config, proxy):
 
 @pytest.mark.parametrize("tier", ["priority", "ultrafast"])
 def test_advertised_tier_reaches_the_responses_request(write_config, proxy, tier):
-    import agent.transports.codex  # noqa: F401  (registers the transport)
+    import agent.transports.codex  # registers the transport
     from agent.transports import get_transport
 
     write_config("providers:\n" + _entry())

@@ -236,7 +236,7 @@ def test_cursor_on_another_row_is_never_armed(server, monkeypatch):
 @pytest.mark.parametrize("reason", ["overloaded", "billing", "upstream_rate_limit", "auth", "timeout", ""])
 def test_only_a_usage_limit_is_armed(server, monkeypatch, reason):
     """A reset time on any other failure is not a promise that waiting helps."""
-    import agent.quota_resume as quota_resume
+    from agent import quota_resume
 
     _quiet(server, monkeypatch)
     monkeypatch.setattr(quota_resume, "plan_quota_resume", lambda **kw: pytest.fail("looked up a deadline"))
@@ -271,7 +271,7 @@ def test_a_used_up_free_allowance_is_never_armed(server, monkeypatch):
 
 
 def test_switched_off_arms_nothing_and_looks_nothing_up(server, monkeypatch):
-    import agent.quota_resume as quota_resume
+    from agent import quota_resume
 
     _quiet(server, monkeypatch, enabled=False)
     monkeypatch.setattr(quota_resume, "plan_quota_resume", lambda **kw: pytest.fail("looked up a deadline"))
