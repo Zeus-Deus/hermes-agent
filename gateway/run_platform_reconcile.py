@@ -456,8 +456,14 @@ class GatewayPlatformReconcileMixin:
         from gateway.platform_registry import platform_registry
         bundled, _aliases = Platform._bundled_plugin_platforms()
         configured = {platform.value for platform in (getattr(getattr(self, "config", None), "platforms", None) or {})}
-        return any(entry.name not in configured and entry.name not in bundled
-                   for entry in platform_registry.plugin_entries())
+
+        def unknown(name: str) -> bool:
+            return name not in configured and name not in bundled
+
+        # Only a pending platform that could count is loaded: this runs on the loop just before READY, and
+        # importing every bundled adapter to dismiss it held each start back by half a second.
+        return any(entry.source == "plugin" and unknown(entry.name)
+                   for entry in platform_registry.configured_entries(unknown))
 
     async def _reconcile_primary_platforms_if_changed(self, reason: str = "watcher") -> None:
         """Watcher tick: rebuild the launch profile's changed platforms when its config/.env changed."""

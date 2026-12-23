@@ -1158,3 +1158,36 @@ def test_a_platform_plugin_that_loaded_while_the_gateway_started_is_started(tmp_
     finally:
         platform_registry.unregister("latechat")
     assert started == ["latechat"]
+
+
+def test_the_late_plugin_check_imports_no_bundled_adapter(tmp_path, monkeypatch):
+    """The watcher's start runs on the event loop just before READY. Bundled platforms never count there, so
+    their lazy adapters (about twenty SDK imports) stay unloaded; a late plugin's own lazy one is still seen."""
+    from gateway.config import Platform, load_gateway_config
+    from gateway.platform_registry import PlatformEntry, platform_registry
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    runner = GatewayRunner(load_gateway_config())
+    configured = {p.value for p in runner.config.platforms}
+    bundled = next(name for name in sorted(Platform._bundled_plugin_platforms()[0]) if name not in configured)
+    loaded: list[str] = []
+
+    def lazy(name):
+        def load():
+            loaded.append(name)
+            platform_registry.register(PlatformEntry(name=name, label=name, adapter_factory=lambda cfg: None,
+                                                     check_fn=lambda: True, source="plugin"), scope=scope)
+        return load
+
+    scope = platform_registry.current_scope_key()
+    try:
+        platform_registry.register_deferred(bundled, lazy(bundled), scope=scope)
+        assert runner._plugin_platform_unknown_to_boot_config() is False
+        assert loaded == []
+        platform_registry.register_deferred("latechat", lazy("latechat"), scope=scope)
+        assert runner._plugin_platform_unknown_to_boot_config() is True
+        assert loaded == ["latechat"]
+    finally:
+        for name in (bundled, "latechat"):
+            platform_registry.unregister(name, scope=scope)

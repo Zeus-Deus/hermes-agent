@@ -392,9 +392,49 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 
 # ── In-tree catalog ──────────────────────────────────────────────────────────
 
+class _CatalogRead:
+    """The in-tree entries one pass read, taken by its first reader."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.entries: Optional[list[PluginCatalogEntry]] = None
+        self.ended = False
+
+
+_catalog_read: ContextVar[Optional[_CatalogRead]] = ContextVar("plugin_catalog_read", default=None)
+
+
+@contextmanager
+def one_catalog_read() -> Iterator[None]:
+    """Within one pass over several profiles, check the in-tree catalog's files once. ``load_catalog`` stats
+    every file on each call, and beside busy threads each stat waits for the interpreter lock: seconds for a
+    catalog of thousands. Worker threads the pass awaits share it (``asyncio.to_thread`` copies the context);
+    a task it started, an adapter that runs for days, reads the files again once the pass has ended."""
+    read = _CatalogRead()
+    token = _catalog_read.set(read)
+    try:
+        yield
+    finally:
+        _catalog_read.reset(token)
+        read.ended, read.entries = True, None
+
+
 def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
-    Malformed entries are skipped with a warning — never raises."""
+    Malformed entries are skipped with a warning — never raises. Inside :func:`one_catalog_read` the in-tree
+    files are read once; every caller gets its own copy."""
+    read = _catalog_read.get() if catalog_dir is None else None
+    if read is None or read.ended:
+        return _load_catalog(catalog_dir)
+    with read.lock:
+        entries = read.entries
+        if entries is None:
+            entries = _load_catalog(None)
+            read.entries = None if read.ended else entries
+        return copy.deepcopy(entries)
+
+
+def _load_catalog(catalog_dir: Optional[Path]) -> list[PluginCatalogEntry]:
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []

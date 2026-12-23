@@ -1076,9 +1076,11 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         profile_homes = _multiplex_profile_homes(self.config)
         self._served_profile_signatures = {}
         transient_failed: set[str] = set()
-        connected = await self._start_secondary_profiles_parallel(
-            active, profile_homes, claimed, transient_failed, profile_serve_signature, MultiplexConfigError,
-        )
+        from hermes_cli.plugin_catalog import one_catalog_read
+        with one_catalog_read():  # each profile's plugin recovery asks for the catalog
+            connected = await self._start_secondary_profiles_parallel(
+                active, profile_homes, claimed, transient_failed, profile_serve_signature, MultiplexConfigError,
+            )
         await record_served_profiles_off_loop(self, active, profile_homes)
         # ``_note_served_profiles`` fills a missing signature with the current one; that refill
         # would park a transiently-failed profile before the first watcher tick can retry it.
