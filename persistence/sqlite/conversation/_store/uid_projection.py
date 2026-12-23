@@ -178,12 +178,25 @@ def _occurrence_sql(alias: str) -> str:
 
 
 UID_INDEX_SQL = f"CREATE INDEX IF NOT EXISTS {UID_INDEX} ON messages(session_id, message_uid) WHERE message_uid IS NOT NULL"
+READ_AHEAD_ROWS = 2000
 
 
 def create_uid_index_if_empty(cursor) -> None:
     """A fresh schema needs no backfill. Never index existing history during launch."""
     if cursor.execute("SELECT 1 FROM messages LIMIT 1").fetchone() is None:
         cursor.execute(UID_INDEX_SQL)
+
+
+def _read_ahead(holder: Any) -> None:
+    """Read what the index build reads, in short lock-free slices. ``CREATE INDEX`` visits every row under the
+    write lock; on a multi-gigabyte store that is mostly disk time, during which no message can be saved. With the
+    pages already in the OS cache the lock covers little more than the sort."""
+    last: Optional[int] = 0
+    while last is not None:
+        # length() makes SQLite follow each row's overflow pages to the uid, as the build will.
+        last = holder._read_retrying_ioerr(lambda conn, after=last: conn.execute(
+            "SELECT MAX(id), SUM(length(message_uid)) FROM (SELECT id, message_uid FROM messages WHERE id > ? "
+            "ORDER BY id LIMIT ?)", (after, READ_AHEAD_ROWS)).fetchone()[0])
 
 
 def ensure_uid_index(holder: Any) -> bool:
@@ -195,6 +208,7 @@ def ensure_uid_index(holder: Any) -> bool:
     try:
         if holder._read_retrying_ioerr(has_uid_index):
             return False
+        _read_ahead(holder)
         holder._execute_write(lambda conn: conn.execute(UID_INDEX_SQL))
     except Exception:  # health: allow BLE001 -- a busy or damaged store keeps the fallback; the next tick retries
         logger.debug("deferred uid index build skipped", exc_info=True)
