@@ -36,6 +36,7 @@ from agent.error_classifier import (
     is_reasoning_required_rejection,
 )
 from agent.auxiliary_custom_credentials import (
+    _runtime_cache_discriminator,
     _normalize_api_key, declared_custom_credential_identity, declared_custom_key_for_base_url, entry_pool_key,
     fast_catalog_provider)
 from agent.errors import InvalidProviderResponseError
@@ -5478,33 +5479,6 @@ _client_cache_lock = threading.Lock()
 _CLIENT_CACHE_MAX_SIZE = 64  # safety belt — evict oldest when exceeded
 
 
-class _CallableCacheDiscriminator:
-    """Hash a credential callback by identity without exposing its state."""
-
-    __slots__ = ("_callback",)
-
-    def __init__(self, callback: Any) -> None:
-        self._callback = callback  # retained so its id cannot be reused while cached
-
-    def __hash__(self) -> int:
-        return id(self._callback)
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, _CallableCacheDiscriminator) and self._callback is other._callback
-
-    def __repr__(self) -> str:
-        return "<callable-api-key>"
-
-
-def _runtime_cache_discriminator(field: str, value: Any) -> Any:
-    """Return a hashable, secret-safe runtime cache-key component."""
-    if field == "api_key" and callable(value):
-        return _CallableCacheDiscriminator(value)
-    if field == "api_key" and isinstance(value, str) and value:
-        return ("api-key-digest", hashlib.blake2b(value.encode("utf-8"), digest_size=16).digest())
-    return value
-
-
 def _client_cache_key(
     provider: str, *, async_mode: bool, base_url: Optional[str] = None,
     api_key: Optional[str] = None, api_mode: Optional[str] = None,
@@ -5512,8 +5486,11 @@ def _client_cache_key(
     task: Optional[str] = None, model: Optional[str] = None,
 ) -> tuple:
     runtime = _normalize_main_runtime(main_runtime)
-    # `auto` resolves through the main runtime and task-specific policy, so both join the key.
-    runtime_key = tuple(_runtime_cache_discriminator(f, runtime.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
+    # `auto` resolves through the live main runtime, else config.yaml's `model:`, and task-specific policy: all join the key.
+    route = runtime
+    if provider == "auto" and not (runtime.get("provider") and runtime.get("model")):
+        route = {f: _read_main_field(f, readonly=True) for f in _MAIN_RUNTIME_FIELDS} | runtime
+    runtime_key = tuple(_runtime_cache_discriminator(f, route.get(f, "")) for f in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     task_key = (task or "", _task_prefers_fast_model(task)) if provider == "auto" else ""
     pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
     # Model MUST be in the key: concurrent calls to the same endpoint with different models would
