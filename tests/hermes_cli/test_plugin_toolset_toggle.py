@@ -44,7 +44,7 @@ def _selected():
     {"cli": "['file', 'no_mcp']"}, {"cli": [TOOLSET]},
 ])
 @pytest.mark.parametrize("credentials", [False, True])
-def test_dashboard_round_trip_preserves_selection_and_credentials(plugin_world, monkeypatch, selection, credentials):
+def test_dashboard_round_trip_preserves_selection_and_credentials(plugin_world, monkeypatch, selection, credentials):  # health: allow F811 -- pytest injects the imported fixture
     _install_fixture(plugin_world.home)
     if credentials:
         monkeypatch.setenv("XAI_API_KEY", "nonfunctional-test-fixture")
@@ -83,7 +83,7 @@ def test_dashboard_round_trip_preserves_selection_and_credentials(plugin_world, 
 
 
 @pytest.mark.parametrize("opt_out", [False, True])
-def test_mixed_composite_credentials_are_profile_scoped(plugin_world, monkeypatch, opt_out):
+def test_mixed_composite_credentials_are_profile_scoped(plugin_world, monkeypatch, opt_out):  # health: allow F811 -- pytest injects the imported fixture
     homes = [plugin_world.home, plugin_world.root / "other-home"]
     for home in homes:
         _install_fixture(home)
