@@ -44,6 +44,7 @@ import {
 } from './turn-work-fold'
 import { useTranscriptSelector } from './use-transcript-selector'
 import { VoiceSpokenLines } from './voice-spoken-lines'
+import { FoldToggleContext } from './work-fold-anchor'
 
 interface GroupMessage {
   role: string
@@ -335,7 +336,8 @@ export interface StretchWorkFold extends TurnWorkFold {
 
 /** The "Worked for" line of one run that made calls. */
 interface WorkLine {
-  actions: readonly TurnWorkAction[]
+  /** The run's only piece of work, which its line then names. With notes or thoughts around it, it reads "Worked for". */
+  action?: TurnWorkAction
   /** The reader's open state: the response, the turn in it, the line in that turn. Live and stored rows agree on all three. */
   disclosureId: string
   run: TurnWorkRun
@@ -349,11 +351,15 @@ function workLines(folds: readonly StretchWorkFold[], responseId: string): WorkL
 
     return fold.runs
       .filter(run => run.calls > 0)
-      .map((run, nth) => ({
-        actions: fold.actions.slice(calls, (calls += run.calls)),
-        disclosureId: nth ? `${turnId}:run-${nth}` : turnId,
-        run
-      }))
+      .map((run, nth) => {
+        const [action, ...others] = fold.actions.slice(calls, (calls += run.calls))
+
+        return {
+          ...(others.length || run.mixed ? {} : { action }),
+          disclosureId: nth ? `${turnId}:run-${nth}` : turnId,
+          run
+        }
+      })
   })
 }
 
@@ -467,18 +473,22 @@ function useTurnWorkFolds(ids: readonly string[], promptId?: string): readonly S
 const NO_FOLDS: readonly StretchWorkFold[] = []
 
 const BoundTurnWorkSummary = memo(function BoundTurnWorkSummary({
-  line: { actions, disclosureId, run },
+  line: { action, disclosureId, run },
   open
 }: {
   line: WorkLine
   open: boolean
 }) {
-  const onToggle = useCallback(() => setToolDisclosureOpen(disclosureId, !open), [disclosureId, open])
+  const onFoldToggle = use(FoldToggleContext)
+
+  const onToggle = useCallback(() => {
+    onFoldToggle(!open)
+    setToolDisclosureOpen(disclosureId, !open)
+  }, [disclosureId, onFoldToggle, open])
 
   return (
     <TurnWorkSummary
-      action={actions.length === 1 ? actions[0] : undefined}
-      actions={actions}
+      action={action}
       durationS={run.durationS}
       onToggle={onToggle}
       open={open}
@@ -694,9 +704,7 @@ function ClassicTurnWorkSection({ children, foldWork, ids, promptId, rows }: Tur
   const summaryOwned = useMemo(
     () =>
       new Set(
-        lines.flatMap(({ actions: [action, ...others] }) =>
-          !others.length && action?.toolName === 'delegate_task' && action.tasks?.length ? [action.id] : []
-        )
+        lines.flatMap(({ action }) => (action?.toolName === 'delegate_task' && action.tasks?.length ? [action.id] : []))
       ),
     [lines]
   )
@@ -704,10 +712,15 @@ function ClassicTurnWorkSection({ children, foldWork, ids, promptId, rows }: Tur
   const { above, context } = useMemo(() => {
     const above = new Map<string, ReactNode>()
     const inside: Record<string, Record<number, ReactNode>> = {}
+    const notes: Record<string, number[]> = {}
     const shown: Record<string, TurnWorkSpan[]> = {}
     const opened = new Set(lines.filter((_, index) => open[index] === '1').map(line => line.run))
 
     for (const run of folds.flatMap(fold => fold.runs)) {
+      for (const [id, at] of Object.entries(run.notes)) {
+        ;(notes[id] ??= []).push(...at)
+      }
+
       if (!run.calls || opened.has(run)) {
         for (const [id, span] of Object.entries(run.spans)) {
           ;(shown[id] ??= []).push(span)
@@ -735,6 +748,7 @@ function ClassicTurnWorkSection({ children, foldWork, ids, promptId, rows }: Tur
             folded: opened.size < lines.length,
             lateAfter: Object.assign({}, ...folds.map(fold => fold.lateAfter)),
             lines: inside,
+            notes,
             shown,
             summaryOwned
           }

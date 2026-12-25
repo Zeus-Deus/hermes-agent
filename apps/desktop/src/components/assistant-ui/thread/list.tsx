@@ -78,7 +78,7 @@ import {
 import { useNewerPagePin, useTranscriptEdgePaging } from './use-transcript-edge-paging'
 import { useTranscriptSelector } from './use-transcript-selector'
 import { useWheelScrollHoverRest } from './use-wheel-scroll-hover-rest'
-import { WorkFoldAnchor } from './work-fold-anchor'
+import { FoldToggleContext, WorkFoldAnchor } from './work-fold-anchor'
 
 type ThreadMessageComponents = ComponentProps<typeof ThreadPrimitive.MessageByIndex>['components']
 
@@ -329,17 +329,20 @@ function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
 interface TranscriptRowsProps {
   children: ReactNode
   ledger: TranscriptRowKeys
+  onFoldToggle: (opening: boolean) => void
   tailOnly: boolean
 }
 
-function TranscriptRows({ children, ledger, tailOnly }: TranscriptRowsProps) {
+function TranscriptRows({ children, ledger, onFoldToggle, tailOnly }: TranscriptRowsProps) {
   const [frames] = useState<ImageFrames>(() => new Map())
 
   return (
     <TranscriptRowKeysContext value={ledger}>
-      <ImageFramesContext value={frames}>
-        <FirstPaintTailContext value={tailOnly}>{children}</FirstPaintTailContext>
-      </ImageFramesContext>
+      <FoldToggleContext value={onFoldToggle}>
+        <ImageFramesContext value={frames}>
+          <FirstPaintTailContext value={tailOnly}>{children}</FirstPaintTailContext>
+        </ImageFramesContext>
+      </FoldToggleContext>
     </TranscriptRowKeysContext>
   )
 }
@@ -822,7 +825,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
     useTranscriptWindow()
 
-  const { hold, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(isHistorical)
+  const { hold, onFoldToggle, reading, stick, isAtBottom, scrollToBottomUnlessSelecting } = useReaderHold(isHistorical)
   const { contentRef, scrollRef, stopScroll } = stick
 
   const { paneBudget, paneHidden, paneVisible } = useTranscriptPaneBudget()
@@ -1839,7 +1842,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
           {renderEmpty ? (
             <div className="grid flex-1 grid-rows-[minmax(0,1fr)_auto] gap-(--conversation-turn-gap)">{emptyPlaceholder}</div>
           ) : (
-            <TranscriptRows ledger={rowKeyLedger} tailOnly={tailOnly}>{rows}</TranscriptRows>
+            <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle} tailOnly={tailOnly}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
             edge="newer"
