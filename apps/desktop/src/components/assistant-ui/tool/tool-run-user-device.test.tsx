@@ -86,7 +86,7 @@ it('keeps the user computer badge on a Portal run while its rows are closed', as
   } as ThreadMessage)
 
   const badge = await screen.findByText('Your computer')
-  expect(badge.closest('[data-tool-summary]')).not.toBeNull()
+  expect(badge.closest('[data-slot="aui_turn-work-summary"]')).not.toBeNull()
   expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
 })
 

@@ -412,17 +412,19 @@ describe('settled tool run in a record', () => {
 // A chat's work log is one row per call, in the order they happened: a diff
 // sits between the activity either side of it, and nothing is summarized away.
 describe('a file edit among ordinary activity', () => {
-  it('stays in place between the rows around it, with no run summary', async () => {
+  it('stays in place between the lines around it', async () => {
+    $shellChoice.set(true)
     const { container } = render(<GroupHarness message={editBetweenRunsMessage()} />)
 
     await waitFor(() => expect(container.querySelector('[data-tool-row][data-file-edit]')).not.toBeNull())
 
-    const rows = [...container.querySelectorAll('[data-tool-row]')]
-    const edit = rows.findIndex(row => row.hasAttribute('data-file-edit'))
+    const work = [...container.querySelectorAll('[data-tool-row], [data-slot="aui_turn-work-summary"]')]
+    const edit = work.findIndex(row => row.hasAttribute('data-file-edit'))
 
     expect(container.querySelector('[data-tool-summary]')).toBeNull()
     expect(edit).toBeGreaterThan(0)
-    expect(edit).toBeLessThan(rows.length - 1)
+    expect(edit).toBeLessThan(work.length - 1)
+    $shellChoice.set(null)
   })
 })
 
@@ -431,7 +433,7 @@ describe('live tool run', () => {
     $shellChoice.set(null)
   })
 
-  it('pages loose steps in the redesigned shell and leaves a folded run to its own line', async () => {
+  it('pages an opened line in the redesigned shell', async () => {
     $shellChoice.set(true)
     const message = groupedPendingMessage()
 
@@ -442,26 +444,18 @@ describe('live tool run', () => {
       result: { content: `result ${index}` }
     }))
 
-    const content = [
-      ...reads.slice(0, 30),
-      ...reads.slice(30).flatMap((read, index) => [{ type: 'text', text: `Note ${index}` }, read])
-    ]
-
-    const { container } = render(<GroupHarness message={{ ...message, content } as unknown as ThreadMessage} />)
+    const { container } = render(<GroupHarness message={{ ...message, content: reads } as unknown as ThreadMessage} />)
     const rows = () => container.querySelectorAll('[data-tool-row]')
     const older = () => container.querySelector<HTMLButtonElement>('[data-older-tool-steps]')
 
     await waitFor(() => expect(container.textContent).toContain('step-59.ts'))
-    expect(container.querySelectorAll('[data-tool-summary]')).toHaveLength(1)
-    expect(rows()).toHaveLength(24)
-    expect(older()?.textContent).toContain('6')
-
-    fireEvent.click(older()!)
-    expect(rows()).toHaveLength(30)
+    expect(rows()).toHaveLength(1)
     expect(older()).toBeNull()
 
-    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-tool-summary] button')!)
-    await waitFor(() => expect(rows()).toHaveLength(42))
+    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-slot="aui_turn-work-summary"] button')!)
+    await waitFor(() => expect(rows()).toHaveLength(24))
+    fireEvent.click(older()!)
+    await waitFor(() => expect(rows()).toHaveLength(48))
   })
 
   it('pages successful steps across runs without hiding decisions, errors, or the latest work', async () => {

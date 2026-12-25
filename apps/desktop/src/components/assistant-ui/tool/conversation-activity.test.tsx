@@ -71,12 +71,10 @@ it('keeps instructions, questions and the answer outside a paged activity disclo
   const rows = () => container.querySelectorAll('[data-tool-row]')
   expect(rows()).toHaveLength(0)
   fireEvent.click(header)
-  await waitFor(() => expect(rows()).toHaveLength(12))
-  expect(rows()[11]?.textContent).toContain('target-39')
-  for (const size of [36, 40]) {
-    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-tool-steps] > button')!)
-    await waitFor(() => expect(rows()).toHaveLength(size))
-  }
+  await waitFor(() => expect(rows()).toHaveLength(24))
+  expect(rows()[23]?.textContent).toContain('target-39')
+  fireEvent.click(container.querySelector<HTMLButtonElement>('[data-older-tool-steps]')!)
+  await waitFor(() => expect(rows()).toHaveLength(40))
   expect(rows()[0]?.textContent).toContain('target-0')
   fireEvent.click(rows()[0]!.querySelector('button[aria-expanded]')!)
   await waitFor(() => expect(rows()[0]?.textContent).toContain('output 0'))
@@ -112,7 +110,7 @@ it.each([
   expect(rows[1]?.closest('[aria-hidden="true"]')).toBeNull()
 })
 
-it('leaves changes, failures and the current operation inline as a run grows', async () => {
+it('leaves changes and the current operation inline as a run grows, and counts a failure it got past', async () => {
   const patch = {
     ...command(7),
     toolName: 'patch',
@@ -125,14 +123,14 @@ it('leaves changes, failures and the current operation inline as a run grows', a
   const { container, rerender } = render(transcript([...content, pending], true))
 
   await waitFor(() => expect(container.textContent).toContain('target-9'))
-  expect(container.querySelectorAll('[data-tool-summary]')).toHaveLength(2)
+  expect(container.querySelectorAll('[data-slot="aui_turn-work-summary"]')).toHaveLength(2)
   expect(container.querySelector('[data-file-edit]')?.textContent).toContain('added line')
-  expect(container.textContent).toContain('target-8')
+  expect(container.textContent).toContain('1 tool call failed')
   expect(container.textContent).toContain('target-9')
   rerender(transcript([...content, command(9), text('Done.')]))
   await waitFor(() => expect(container.textContent).toContain('Done.'))
   expect(container.querySelector('[data-file-edit]')?.textContent).toContain('added line')
-  expect(container.textContent).toContain('target-8')
+  expect(container.textContent).toContain('1 tool call failed')
   expect(container.textContent).not.toContain('target-9')
 })
 it('keeps an earlier terminal failure visible in a command-only bubble awaiting approval', async () => {

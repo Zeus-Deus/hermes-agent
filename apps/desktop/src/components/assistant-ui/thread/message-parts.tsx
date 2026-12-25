@@ -22,7 +22,7 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { TurnWorkFoldContext, useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import { partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -481,27 +481,46 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
     return reasoningSnippet(text, pending)
   })
 
-  const folded = useWorkFolded(messageId, startIndex)
+  const fold = use(TurnWorkFoldContext)
+  // A run of work that opens with this thought draws its "Worked for" line here.
+  const line = workLineAt(fold, messageId, startIndex, endIndex)
+
+  // Adjacent thoughts share this row: it folds only when none of them is the current step.
+  const folded = useAuiState(s =>
+    fold?.activity
+      ? s.message.parts
+          .slice(Math.max(0, startIndex), endIndex + 1)
+          .every(
+            (p, offset) =>
+              p.type !== 'reasoning' ||
+              !hasReadableReasoning(p.text ?? '') ||
+              partFolded(fold, messageId, Math.max(0, startIndex) + offset)
+          )
+      : partFolded(fold, messageId, startIndex)
+  )
 
   if (!hasContent || !showReasoning || folded) {
-    return null
+    return line
   }
 
   return (
-    // Keyed per block, not per message: the timer registry hands every caller
-    // of a key the same origin, so a turn that thinks three separate times used
-    // to measure the second and third blocks from the first one's start and
-    // report the running total as each block's duration.
-    <ThinkingDisclosure
-      completedAt={completedAt}
-      messageRunning={messageRunning}
-      pending={pending}
-      snippet={snippet}
-      timerKey={`reasoning:${runtimeId ?? ''}:${messageKey}:${startIndex}`}
-      timestamp={timestamp}
-    >
-      {children}
-    </ThinkingDisclosure>
+    <>
+      {line}
+      {/* Keyed per block, not per message: the timer registry hands every caller
+          of a key the same origin, so a turn that thinks three separate times used
+          to measure the second and third blocks from the first one's start and
+          report the running total as each block's duration. */}
+      <ThinkingDisclosure
+        completedAt={completedAt}
+        messageRunning={messageRunning}
+        pending={pending}
+        snippet={snippet}
+        timerKey={`reasoning:${runtimeId ?? ''}:${messageKey}:${startIndex}`}
+        timestamp={timestamp}
+      >
+        {children}
+      </ThinkingDisclosure>
+    </>
   )
 }
 

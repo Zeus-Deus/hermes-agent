@@ -152,9 +152,7 @@ describe('tool feed visibility policy', () => {
     const { container } = render(<Harness />)
 
     expect(await screen.findByText('final answer only')).toBeTruthy()
-    if (!portal) {
-      fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
-    }
+    fireEvent.click(await screen.findByRole('button', { name: portal ? /^Explored/ : /^Worked/ }))
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3)
     expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).toBeNull()
   })
@@ -163,9 +161,7 @@ describe('tool feed visibility policy', () => {
     $shellChoice.set(portal)
     const { container } = render(<Harness />)
 
-    if (!portal) {
-      fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
-    }
+    fireEvent.click(await screen.findByRole('button', { name: portal ? /^Explored/ : /^Worked/ }))
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3)
     expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).not.toBeNull()
   })

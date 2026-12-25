@@ -1,8 +1,9 @@
 import { useAuiState, useThreadRuntime } from '@assistant-ui/react'
 import { useLayoutEffect, useRef } from 'react'
 
+import { SET_THEME_TOOL, setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
-import { isCardTool } from '@/lib/tool-render-class'
+import { CONNECTION_CARD_KEY, isCardTool } from '@/lib/tool-render-class'
 import { retractToolDisclosure, retractToolDisclosures } from '@/store/tool-view'
 
 export interface StepPart {
@@ -18,6 +19,16 @@ export interface StepPart {
  * MCP calls are cards even though their tool name is not one of the card
  * names.
  */
+/** The name a call is classified by: connector and MCP calls are cards, and so is set_theme reached
+ *  through the tool_call bridge (a reloaded transcript). */
+export function toolCardName(toolName: string, args: unknown): string {
+  if (connectorCalls(toolName, args as never).length || mcpTargets(toolName, args as never).length) {
+    return CONNECTION_CARD_KEY
+  }
+
+  return setThemeCall(toolName, args as never) ? SET_THEME_TOOL : toolName
+}
+
 export function isRunBreakingTool(toolName: string, args: unknown): boolean {
   if (isCardTool(toolName)) {
     return true

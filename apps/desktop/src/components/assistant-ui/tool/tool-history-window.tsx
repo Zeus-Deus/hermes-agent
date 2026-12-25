@@ -3,30 +3,24 @@ import { useStore } from '@nanostores/react'
 import { createContext, type PropsWithChildren, use, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
-import { setThemeCall } from '@/components/assistant-ui/theme-picker/args'
 import { deliveryTargetFromCommand } from '@/components/assistant-ui/thread/agent-delivery'
-import { TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
+import { partFolded, TurnWorkFoldContext } from '@/components/assistant-ui/thread/turn-work-fold'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { toolLabels } from '@/lib/connector-tools'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
-import { usePortalShell } from '@/store/shell-variant'
 import { $threadJumpButtonVisibleBySession } from '@/store/thread-scroll'
 import { $dismissedToolRows } from '@/store/tool-dismiss'
 import { $toolDisclosureStates } from '@/store/tool-view'
 
 import {
-  completedSuccessfully,
   isPreviewableTarget,
-  isSilentTool,
   parseMaybeObject,
-  selectMessageRunning,
   toolEntryDisclosureId,
   type ToolPart,
   toolPreviewOutcome
 } from './fallback-model'
-import { isRunBreakingTool } from './tool-step'
 
 // A single reply can outweigh the whole thread budget. Count across runs: a
 // thought, edit or question between two batches must not restart the budget.
@@ -70,42 +64,6 @@ function canPage(part: ToolPart): boolean {
   return value
 }
 
-/** Rows the redesigned shell folds behind one run line: three or more finished
- *  calls in a row, as `ToolGroupSlot` splits them. That line pages its own rows,
- *  so they neither spend this budget nor get hidden from the opened run. */
-function rowsInFoldedRuns(parts: readonly { type: string }[], running: boolean): ReadonlySet<number> {
-  const folded = new Set<number>()
-  let run: number[] = []
-
-  const close = () => {
-    if (run.length >= 3) {
-      run.forEach(index => folded.add(index))
-    }
-
-    run = []
-  }
-
-  parts.forEach((part, index) => {
-    const tool = part.type === 'tool-call' ? (part as ToolPart) : null
-
-    if (
-      tool &&
-      !(running && index === parts.length - 1) &&
-      !isRunBreakingTool(tool.toolName, tool.args) &&
-      !setThemeCall(tool.toolName, parseMaybeObject(tool.args) as never) &&
-      !isSilentTool(tool.toolName) &&
-      completedSuccessfully(tool)
-    ) {
-      run.push(index)
-    } else {
-      close()
-    }
-  })
-  close()
-
-  return folded
-}
-
 interface HistoryWindow {
   hidden: ReadonlySet<number>
   first: number
@@ -117,23 +75,20 @@ export const ToolHistoryContext = createContext<HistoryWindow | null>(null)
 /** Only the rendered rows are windowed. The runtime, tool indices, approvals,
  *  copy operations and the finished turn's work fold see the original message. */
 export function ToolHistoryWindow({ children, messageId }: PropsWithChildren<{ messageId: string }>) {
-  const folded = use(TurnWorkFoldContext)?.folded
+  const fold = use(TurnWorkFoldContext)
+  const folded = fold?.folded
   const parts = useAuiState(s => (!folded && s.message.content.length > PAGE ? s.message.content : null))
-  const portal = usePortalShell()
-  const running = useAuiState(selectMessageRunning)
   const candidates = useMemo(() => {
     if (!parts) {
       return []
     }
 
-    const inRun = portal ? rowsInFoldedRuns(parts, running) : null
-
     return parts.flatMap((part, index) =>
-      part.type === 'tool-call' && !inRun?.has(index) && canPage(part)
+      part.type === 'tool-call' && !partFolded(fold, messageId, index) && canPage(part)
         ? [{ index, id: toolEntryDisclosureId(messageId, part) }]
         : []
     )
-  }, [messageId, parts, portal, running])
+  }, [fold, messageId, parts])
   const sessionId = useStore(useSessionView().$runtimeId)
   const reading = useStoreSelector($threadJumpButtonVisibleBySession, map =>
     Boolean(candidates.length && sessionId && map[sessionId])

@@ -21,9 +21,9 @@ import {
 import { useSessionView } from '@/app/chat/session-view'
 import { AnsiText } from '@/components/assistant-ui/ansi-text'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
-import { SET_THEME_TOOL, setThemeCall } from '@/components/assistant-ui/theme-picker/args'
+import { isDelivery } from '@/components/assistant-ui/thread/activity-runs'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import { partFolded, TurnWorkFoldContext, workLineAt } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { CompactMarkdown } from '@/components/chat/compact-markdown'
@@ -44,7 +44,6 @@ import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { useI18n } from '@/i18n'
-import { connectorCalls, mcpTargets } from '@/lib/connector-tools'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
 import { keepsWhenWorkFolded } from '@/lib/tool-render-class'
@@ -73,7 +72,6 @@ import {
   clampForDisplay,
   cleanVisibleText,
   completedSuccessfully,
-  CONNECTION_CARD_KEY,
   countDiffLineStats,
   inlineDiffFromResult,
   isCardTool,
@@ -99,6 +97,7 @@ import {
   type ToolOutputPreviewState,
   useToolOutputPreview
 } from './tool-output-preview'
+import { toolCardName } from './tool-step'
 import { ranOnUserDevice, UserDeviceBadge, UserDeviceMark } from './user-device-badge'
 
 // `true` when a ToolEntry is rendered inside an embedding wrapper that owns
@@ -1089,8 +1088,8 @@ function TerminalTranscript({ command, exitCode }: TerminalTranscriptProps) {
 
 export type RunItem = { end: number; kind: 'run'; start: number } | { index: number; kind: 'card' }
 
-// Still a row, not a card: preserve its approval, drawer and focus lifecycle
-// as a pending call completes or the next operation arrives.
+// Still a row, not a card: an approval can stand in for a pending call alone, never for the
+// failure or the finished calls beside it.
 const SINGLE_STEP = '\u0001'
 
 /**
@@ -1169,7 +1168,6 @@ function ToolRunHeader({
   userDevice: boolean
 }) {
   const portal = usePortalShell()
-  const recordView = useContext(ToolRecordViewContext)
 
   if (portal) {
     return (
@@ -1200,7 +1198,7 @@ function ToolRunHeader({
             <DrawerSummary instant={instant} text={summary} />
           </FadeText>
           {userDevice && <UserDeviceMark />}
-          {recordView && <span className="tool-summary-count">{count} steps</span>}
+          <span className="tool-summary-count">{count} steps</span>
           <span className="tool-summary-duration">
             <TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />
           </span>
@@ -1376,9 +1374,9 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
   const rowOpen = useStore(useMemo(() => $anyToolDisclosureOpen(entryIds), [entryIds]))
   const enterRef = useEnterAnimation(messageRunning, `tool-run:${key}`)
   const representedByApproval = !recordView && approval && currentTurn && approvalActivity
-  const portal = usePortalShell()
-  // A pair of rows costs about as much space as a disclosure. Keep it inline.
-  const summarized = recordView || (portal && count >= 3 && !live)
+  // A chat's work log is one row per call, and its response folds them (`response-group.tsx`).
+  // Only a record outside a chat still sums a run into one line.
+  const summarized = recordView
   const expanded = !summarized || count < 2 || (persistedOpen ?? rowOpen)
   const collapsed = representedByApproval && !rowOpen && !persistedOpen
   const reduced = useReducedMotion()
@@ -1444,7 +1442,6 @@ function ToolRunFrame({
 }>) {
   const instant = useDrawerMotionInstant()
   const toggleRef = useRef<HTMLButtonElement>(null)
-  const recordView = useContext(ToolRecordViewContext)
 
   return (
     <motion.div
@@ -1477,55 +1474,21 @@ function ToolRunFrame({
         />
       )}
       <ToolDrawerBody focusRef={toggleRef} open={expanded}>
-        <ToolSteps paged={summarized && !recordView}>{children}</ToolSteps>
+        <div className="grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)" data-tool-steps="">
+          {children}
+        </div>
       </ToolDrawerBody>
     </motion.div>
   )
 }
 
-// Keep opening a long run cheap. Grow from a fixed first row, not a moving
-// tail: a new completion must not evict the result the reader is inspecting.
-function ToolSteps({ children, paged }: PropsWithChildren<{ paged: boolean }>) {
-  const { t } = useI18n()
-  const rows = Children.toArray(children)
-  const [start, setStart] = useState(() => (paged ? Math.max(0, rows.length - 12) : 0))
-  const first = paged ? Math.min(start, Math.max(0, rows.length - 12)) : 0
-
-  return (
-    <div
-      className={cn(
-        'grid grid-cols-1 min-w-0 max-w-full gap-(--tool-row-gap)',
-        paged && 'max-h-[42vh] overflow-y-auto'
-      )}
-      data-tool-steps=""
-    >
-      {first > 0 && (
-        <button
-          className="mx-3 my-1 flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-(--portal-text-secondary) hover:text-(--portal-text-primary)"
-          onClick={() => setStart(Math.max(0, first - 24))}
-          type="button"
-        >
-          <Codicon name="chevron-up" size="0.875rem" />
-          {t.sidebar.loadCount(Math.min(first, 24))}
-        </button>
-      )}
-      {rows.slice(first)}
-    </div>
-  )
-}
-
-// The name the run splitter classifies a part by: connector and MCP calls are cards, and so is set_theme
-// reached through the tool_call bridge (a reloaded transcript). Keep only the visibility bit,
-// not the receipt text, in the selector key.
+// The name the run splitter classifies a part by. Keep only the visibility bit, not the receipt
+// text, in the selector key.
 const KEEP_KEY_SUFFIX = '\u0001keep'
 
 function toolGroupKey(part: { args: ToolCallMessagePartProps['args']; result?: ToolCallMessagePartProps['result']; toolName: string }): string {
   const { args, result, toolName } = part
-  const card = connectorCalls(toolName, args).length || mcpTargets(toolName, args).length
-    ? CONNECTION_CARD_KEY
-    : setThemeCall(toolName, args)
-      ? SET_THEME_TOOL
-      : toolName
+  const card = toolCardName(toolName, args)
 
   return keepsWhenWorkFolded({ result, toolName: card }) ? `${card}${KEEP_KEY_SUFFIX}` : card
 }
@@ -1554,7 +1517,8 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
 }) => {
   const showToolActivity = useStore($showToolActivity)
   const recordView = useContext(ToolRecordViewContext)
-  const groupActivity = usePortalShell() && showToolActivity && !recordView
+
+  const splitSteps = usePortalShell() && showToolActivity && !recordView
 
   // Joined rather than returned as an array: assistant-ui compares selector
   // results with `Object.is` and re-runs them on every store update, so a
@@ -1562,25 +1526,19 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   const toolNameKey = useAuiState(state =>
     state.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .map((part, offset) => {
+      .map(part => {
         if (part.type !== 'tool-call') {
           return ''
         }
+
         const key = toolGroupKey(part)
         const { toolName } = toolGroupPart(key)
-        if (!groupActivity || isCardTool(toolName)) {
-          return key
-        }
-        // Never paint a success summary over a pending operation, warning or
-        // failure. The most recent live call stays visible between results.
-        if (selectMessageRunning(state) && startIndex + offset === state.message.parts.length - 1) {
-          return SINGLE_STEP
-        }
-        if (isSilentTool(toolName) || !completedSuccessfully(part)) {
-          return SINGLE_STEP
-        }
+        const alone =
+          splitSteps &&
+          !isCardTool(toolName) &&
+          (isSilentTool(toolName) || isDelivery(part) || !completedSuccessfully(part))
 
-        return key
+        return alone ? SINGLE_STEP : key
       })
       .join('\u0000')
   )
@@ -1593,14 +1551,8 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
   }, [recordView, partKeys])
   const rows = Children.toArray(children)
   const messageId = useAuiState(state => state.message.id)
-  const folded = useWorkFolded(messageId, startIndex)
+  const fold = useContext(TurnWorkFoldContext)
   const history = useContext(ToolHistoryContext)
-
-  // A finished turn's work is one line above the answer; only what the user
-  // asked for or decided on (an image, a consent card) stays out of it.
-  if (folded) {
-    return rows.filter((_, index) => partKeys[index]?.keep)
-  }
 
   // The run scaffold ("Explored N files") is part of the tool feed and follows
   // display.tool_progress. Children still mount so clarify, diffs, and failed
@@ -1615,21 +1567,31 @@ export const ToolGroupSlot: FC<PropsWithChildren<{ endIndex: number; startIndex:
         <EarlierToolSteps history={history} />
       )}
       {items.map(item => {
-        if (item.kind === 'card') {
-          return <Fragment key={`card:${item.index}`}>{rows[item.index]}</Fragment>
-        }
+        const [start, end] = item.kind === 'card' ? [item.index, item.index] : [item.start, item.end]
 
-        const run = rows.slice(item.start, item.end + 1)
-        const visible =
-          history && !recordView
-            ? run.filter((_, offset) => !history.hidden.has(startIndex + item.start + offset))
-            : run
+        // A finished run of work is one line where it began; only what the user
+        // asked for or decided on (an image, a consent card) stays out of it.
+        const drawn = rows.slice(start, end + 1).filter((_, offset) => {
+          const index = startIndex + start + offset
 
-        return visible.length ? (
-          <ToolRun endIndex={startIndex + item.end} key={`run:${item.start}`} startIndex={startIndex + item.start}>
-            {visible}
-          </ToolRun>
-        ) : null
+          return (
+            (partKeys[start + offset]?.keep || !partFolded(fold, messageId, index)) &&
+            (recordView || item.kind === 'card' || !history?.hidden.has(index))
+          )
+        })
+
+        return (
+          <Fragment key={`${item.kind}:${start}`}>
+            {workLineAt(fold, messageId, startIndex + start, startIndex + end)}
+            {item.kind === 'card' || !drawn.length ? (
+              drawn
+            ) : (
+              <ToolRun endIndex={startIndex + end} startIndex={startIndex + start}>
+                {drawn}
+              </ToolRun>
+            )}
+          </Fragment>
+        )
       })}
     </ToolEmbedContext.Provider>
   )

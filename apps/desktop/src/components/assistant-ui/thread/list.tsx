@@ -393,6 +393,8 @@ interface TurnRowProps {
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
 const TurnRow = memo(function TurnRow({ components, followedByPrompt, group, resetKey, virtualized }: TurnRowProps) {
+  const portal = usePortalShell()
+
   return (
     <div
       className={cn(
@@ -409,10 +411,12 @@ const TurnRow = memo(function TurnRow({ components, followedByPrompt, group, res
           >
             <ResponseMessages components={components} ids={group.ids} />
           </div>
-        ) : followedByPrompt ? (
+        ) : followedByPrompt || portal ? (
           // A newest page can start in the previous answer. Use the same
           // work log as when its prompt is loaded, rather than mounting every
           // completed tool and folding it only when the reader scrolls up.
+          // The redesigned shell folds a running turn too, so one long enough
+          // to have its prompt on an older page needs it as much.
           <ResponseMessages components={components} ids={[group.id]} key={group.id} />
         ) : (
           // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).

@@ -134,6 +134,10 @@ describe('reply / quote-reply (HADESK-838)', () => {
       return node!
     })
 
+    // Finished work folds into one line; open it so its chrome is on screen.
+    fireEvent.click(window.document.querySelector('[data-slot="aui_turn-work-summary"] button')!)
+    await waitFor(() => expect(root.querySelector('[data-slot="tool-title"]')).not.toBeNull())
+
     // The quote marker rides the prose part only; the container wrapping the tool drawer,
     // reasoning block and notices carries none.
     expect(Array.from(root.querySelectorAll('[data-reply-content]'), node => node.textContent)).toEqual([

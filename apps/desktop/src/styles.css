@@ -2593,7 +2593,7 @@ body.guest-pointer-lock :is(webview, iframe) {
   background: transparent !important;
 }
 
-/* A bubble whose every part folded into its turn's "Worked for" line (turn-work-fold.tsx). */
+/* A bubble whose every part folded into a "Worked for" line (turn-work-fold.tsx). */
 [data-slot='aui_assistant-message-root']:has(> [data-slot='aui_work-folded-message']) {
   display: none;
 }
@@ -2707,6 +2707,20 @@ body.guest-pointer-lock :is(webview, iframe) {
   margin-top: var(--turn-block-gap);
 }
 
+/* A "Worked for" line heads what follows it (its opened rows, the answer) and stands clear of what
+   came before it, the same between two parts of a bubble and between two bubbles of a live turn. */
+[data-slot='aui_assistant-message-content'] > * + [data-slot='aui_turn-work-summary'] {
+  margin-top: var(--turn-block-gap);
+}
+
+[data-slot='aui_assistant-message-content'] > [data-slot='aui_turn-work-summary'] + * {
+  margin-top: var(--scaffold-block-gap);
+}
+
+[data-slot='aui_response-group'] > * + [data-slot='aui_turn-work-summary'] {
+  margin-top: calc(var(--turn-block-gap) - var(--scaffold-block-gap));
+}
+
 /* Except prose ↔ prose: one reading column that happens to arrive as several
    parts, so it keeps the in-block paragraph rhythm. Same specificity as the
    rule above and deliberately after it. */
@@ -2739,7 +2753,9 @@ body.guest-pointer-lock :is(webview, iframe) {
 /* Thinking headers carry a faint resting caret. A run of them is the one place
    the affordance isn't otherwise discoverable — every other disclosure sits in
    a row you're already reaching for. The scaffold fade multiplies this, so the
-   painted value lands well under the number here. */
+   painted value lands well under the number here. The redesigned shell's work
+   line stands alone between replies, so it needs the same hint. */
+[data-activity-line],
 [data-slot='aui_thinking-disclosure'] {
   --disclosure-caret-rest: 0.4;
 }
