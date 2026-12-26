@@ -1,4 +1,4 @@
-import { ThreadPrimitive } from '@assistant-ui/react'
+import { ThreadPrimitive, useThreadRuntime } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import {
@@ -10,6 +10,7 @@ import {
   use,
   useCallback,
   useMemo,
+  useRef,
   useState
 } from 'react'
 
@@ -22,13 +23,15 @@ import { voiceTurnId, voiceTurnKey } from '@/store/voice-spoken-lines'
 
 import { ToolRecordViewContext } from '../tool/fallback'
 
-import { type ActivityRun, activityRuns, type ActivitySpan } from './activity-runs'
+import { type ActivityRun, activityRuns, type ActivitySpan, spanHides } from './activity-runs'
 import { contentHasVisibleText, messageContentText } from './content'
 import { ReviewNoteGroup } from './review-note-group'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import { TaskHistory } from './task-history'
 import { threadMessageIndex } from './thread-message-index'
 import { RunKeys } from './transcript-rows'
+import { drawsText, foldedText, type FoldMessage, repliesText, turnFold } from './turn-fold'
+import { type BoundFold, type FoldText, type TurnFoldLine, TurnFoldSummary, useOpenFolds } from './turn-fold-line'
 import {
   ActivitySummary,
   finiteSeconds,
@@ -272,8 +275,9 @@ export const ResponseMessages = memo(
         }
       }
 
-      // An older page can add replies in front of a section: it stays the same section.
-      const keys = sectionKeys.resolve(result.map(section => section.ids))
+      // An older page can add replies in front of a section, and a finished turn is read again under its
+      // stored ids: it stays the same section.
+      const keys = sectionKeys.resolve(result.map(({ ids, rows }) => [...ids, ...rows.map(row => `row:${row}`)]))
 
       return result.map((section, index) => ({ ...section, key: keys[index]! }))
     }, [sectionKeys, signature])
@@ -532,50 +536,188 @@ function useChatScope(): string {
   return transcriptStoredId || storedId || runtimeId || ''
 }
 
-const NO_RUNS: readonly ActivityRun[] = []
+interface ResponseActivity {
+  folds: readonly TurnFoldLine[]
+  /** The response is still being written. */
+  live: boolean
+  runs: readonly ActivityRun[]
+}
 
-/** The lines of a response, as one value that changes only when a line would: never per streamed token. */
-function useActivityRuns(ids: readonly string[], checkpoints?: readonly string[]): readonly ActivityRun[] {
+const NO_ACTIVITY: ResponseActivity = { folds: [], live: false, runs: [] }
+
+interface Turn {
+  messages: ThreadMessages[number][]
+  /** What the turn answers: a prompt, a background result, or its own first reply after a hidden prompt. */
+  start?: GroupMessage
+}
+
+/** A response's turns; the last may have no reply yet. A background result or a hidden prompt starts another
+ *  one; a saved task list does not. */
+function responseTurns(rows: readonly (null | ThreadMessages[number])[], prompt?: GroupMessage): Turn[] {
+  const turns: Turn[] = [{ messages: [], start: prompt }]
+
+  for (const message of rows) {
+    const custom = message?.metadata?.custom
+
+    if (!message || custom?.asyncResultKind === 'checkpoint') {
+      continue
+    }
+
+    if (responseMessageRole(message) === 'background') {
+      turns.push({ messages: [], start: message })
+    } else if (message.role === 'assistant') {
+      if (custom?.afterHiddenPrompt === true && turns.at(-1)!.messages.length) {
+        turns.push({ messages: [], start: message })
+      }
+
+      turns.at(-1)!.messages.push(message)
+
+      if (Array.isArray(custom?.turnRowIds)) {
+        turns.push({ messages: [] })
+      }
+    }
+  }
+
+  return turns
+}
+
+/** The response's folds: one per finished turn, never the turn still being written. */
+function responseFolds(
+  turns: readonly Turn[],
+  runs: readonly ActivityRun[],
+  live: boolean,
+  corrected: boolean
+): TurnFoldLine[] {
+  return (live ? turns.slice(0, -1) : turns).flatMap(({ messages, start }, index) => {
+    const fold = messages.length ? turnFold(messages, runs, corrected && index === turns.length - 1) : null
+
+    if (!fold) {
+      return []
+    }
+
+    const rows = messages.map(message => cachedTurnWorkRow(message.id, message))
+    // A page that starts inside the turn does not know when the turn began.
+    const timed = start !== undefined || rows.some(row => row.durationS !== undefined)
+    const durationS = timed
+      ? turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp))?.durationS
+      : undefined
+
+    return [{ ...fold, ...(durationS ? { durationS } : {}) }]
+  })
+}
+
+const finalReplies = new WeakMap<GroupMessage, boolean>()
+
+/** A reply that has ended: not sealed between two steps, stopped, or cut off at a call. */
+function isFinalReply(message: GroupMessage | null | undefined): boolean {
+  if (message?.role !== 'assistant' || message.status?.type !== 'complete' || message.metadata?.custom?.interim === true) {
+    return false
+  }
+
+  // Asked for every reply on screen on every token; a settled message keeps its identity.
+  let final = finalReplies.get(message)
+
+  if (final === undefined) {
+    const parts: { text?: string; type?: string }[] = Array.isArray(message.content) ? message.content : []
+    final = parts.findLast(part => part.type === 'tool-call' || (part.type === 'text' && drawsText(part)))?.type === 'text'
+    finalReplies.set(message, final)
+  }
+
+  return final
+}
+
+/** Words sent mid-turn split its reply: the part above them goes on until the turn below them has ended. */
+function sealedMidTurn(messages: ThreadMessages, reply: null | ThreadMessages[number] | undefined): boolean {
+  for (let at = reply ? threadMessageIndex(messages, reply.id) : messages.length; at < messages.length; at += 1) {
+    if (isFinalReply(messages[at]) || Array.isArray(messages[at]!.metadata?.custom?.turnRowIds)) {
+      return false
+    }
+  }
+
+  return Boolean(reply)
+}
+
+/** The lines and folds of a response, as one value that changes only when one would: never per streamed token. */
+function useResponseActivity(
+  ids: readonly string[],
+  promptId?: string,
+  checkpoints?: readonly string[]
+): ResponseActivity {
   const project = useMemo(() => {
     // Saved task lists draw one row, at the last of them; the earlier ones are not there to end a stretch.
     const drawn = ids.filter(id => !checkpoints?.includes(id) || id === checkpoints.at(-1))
-    let last: undefined | { rows: readonly unknown[]; signature: string; tail?: string }
+    let last:
+      | undefined
+      | { corrected: boolean; live: boolean; rows: readonly unknown[]; signature: string; tail?: string }
 
     return ({ isRunning, messages }: { isRunning: boolean; messages: readonly (GroupMessage & { id: string })[] }) => {
       const rows = drawn.map(id => messageById(messages, id) ?? null)
       const newest = isRunning ? messages.at(-1)?.id : undefined
       const tail = newest !== undefined && drawn.includes(newest) ? newest : undefined
 
+      const reply = rows.findLast(row => row?.role === 'assistant')
+
+      const live =
+        (tail !== undefined && !isFinalReply(rows.at(-1))) ||
+        reply?.status?.type === 'running' ||
+        (isRunning && sealedMidTurn(messages, reply))
+
+      const corrected = messages[threadMessageIndex(messages, ids.at(-1)!) + 1]?.role === 'user'
+
       // Every response on screen is asked on every token; only the one being written has changed.
-      if (!last || last.tail !== tail || rows.some((row, index) => row !== last!.rows[index])) {
+      if (
+        !last ||
+        last.tail !== tail ||
+        last.live !== live ||
+        last.corrected !== corrected ||
+        rows.some((row, index) => row !== last!.rows[index])
+      ) {
         const runs = activityRuns(rows, tail)
-        last = { rows, signature: runs.length ? JSON.stringify(runs) : '', tail }
+        const turns = responseTurns(rows, promptId ? messageById(messages, promptId) : undefined)
+        const activity: ResponseActivity = { folds: responseFolds(turns, runs, live, corrected), live, runs }
+        last = { corrected, live, rows, signature: JSON.stringify(activity), tail }
       }
 
       return last.signature
     }
-  }, [checkpoints, ids])
+  }, [checkpoints, ids, promptId])
 
   const signature = useTranscriptSelector(project)
 
-  return useMemo(() => (signature ? (JSON.parse(signature) as ActivityRun[]) : NO_RUNS), [signature])
+  return useMemo(() => JSON.parse(signature) as ResponseActivity, [signature])
 }
 
 const BoundActivitySummary = memo(function BoundActivitySummary({
   disclosureIds,
+  foldId,
   open,
   run
 }: {
   /** One per folded call: the line is open while any of them is. */
   disclosureIds: readonly string[]
+  /** The finished turn it is inside. */
+  foldId?: string
   open: boolean
   run: ActivityRun
 }) {
+  const onFoldToggle = use(FoldToggleContext)
+  const thread = useThreadRuntime()
+
   const onToggle = useCallback(() => {
+    // While a reply streams the chat keeps following it, whatever the reader opens above.
+    if (open || !thread.getState().isRunning) {
+      onFoldToggle(!open)
+    }
+
     if (!open) {
       setToolDisclosureOpen(disclosureIds[0]!, true)
 
       return
+    }
+
+    // The turn may be open only because this line is: closing the line leaves the turn as it is.
+    if (foldId) {
+      setToolDisclosureOpen(foldId, true)
     }
 
     // An open row holds its line open, so closing the line lets go of the rows too.
@@ -584,7 +726,7 @@ const BoundActivitySummary = memo(function BoundActivitySummary({
         setToolDisclosureOpen(id, false)
       }
     }
-  }, [disclosureIds, open, run])
+  }, [disclosureIds, foldId, onFoldToggle, open, run, thread])
 
   return (
     <ActivitySummary
@@ -597,13 +739,16 @@ const BoundActivitySummary = memo(function BoundActivitySummary({
   )
 })
 
-/** The redesigned shell's response: each stretch of work is one line that counts up (`activity-runs.ts`). */
-function ActivitySection({ checkpoints, children, ids }: TurnWorkSectionProps) {
+/**
+ * The redesigned shell's response: each stretch of work is one line that counts up (`activity-runs.ts`), and a
+ * finished turn is one line above its final message (`turn-fold.ts`).
+ */
+function ActivitySection({ checkpoints, children, ids, promptId }: TurnWorkSectionProps) {
   const showToolActivity = useStore($showToolActivity)
-  const found = useActivityRuns(ids, checkpoints)
+  const found = useResponseActivity(ids, promptId, checkpoints)
   // A record outside a chat counts its own calls in one card (`ToolRun`).
   const recordView = use(ToolRecordViewContext)
-  const runs = showToolActivity && !recordView ? found : NO_RUNS
+  const { folds, live, runs } = showToolActivity && !recordView ? found : NO_ACTIVITY
   // Some providers number their calls from zero in every chat, so a call id alone is not enough.
   const scope = useChatScope()
   const disclosureIds = useMemo(() => runs.map(run => run.keys.map(key => `turn-work:${scope}:${key}`)), [runs, scope])
@@ -618,17 +763,64 @@ function ActivitySection({ checkpoints, children, ids }: TurnWorkSectionProps) {
   )
   const open = useStore($open)
 
+  const boundFolds = useMemo(
+    () =>
+      folds.map((fold): BoundFold => ({
+        disclosureIds: [
+          ...fold.keys.map(key => `turn-fold:${scope}:${key}`),
+          ...fold.runs.flatMap(run => disclosureIds[run]!),
+          ...fold.entries
+        ],
+        fold
+      })),
+    [disclosureIds, folds, scope]
+  )
+  const root = useRef<HTMLDivElement>(null)
+  const thread = useThreadRuntime()
+
+  const text = useMemo<FoldText>(() => {
+    const messages = () => thread.getState().messages as readonly FoldMessage[]
+
+    return {
+      hidden: fold => foldedText(fold, messages()),
+      inView: ({ spans }, id) =>
+        repliesText(messages().find(message => message.id === id)?.content, index => spanHides(spans[id]!, index))
+    }
+  }, [thread])
+
+  const { open: openFolds, release } = useOpenFolds(boundFolds, live, root, text)
+
   const { above, context } = useMemo(() => {
-    const above = new Map<string, ReactNode>()
+    const above = new Map<string, ReactNode[]>()
     const lines: Record<string, Record<number, ReactNode>> = {}
     const activity: Record<string, ActivitySpan[]> = {}
+    const folded = new Set<number>()
+    const foldIds = new Map<number, string>()
+
+    boundFolds.forEach((bound, index) => {
+      const opened = openFolds[index] === '1'
+      const { id, runs: held, spans } = bound.fold
+      above.set(id, [<TurnFoldSummary bound={bound} key={`fold:${index}`} open={opened} release={release} />])
+
+      held.forEach(run => foldIds.set(run, bound.disclosureIds[0]!))
+
+      if (!opened) {
+        held.forEach(run => folded.add(run))
+        Object.entries(spans).forEach(([message, span]) => (activity[message] = [span]))
+      }
+    })
 
     runs.forEach((run, index) => {
+      if (folded.has(index)) {
+        return
+      }
+
       const opened = open[index] === '1'
       const line = (
         // By place, not by call: a provider can reuse its call ids in every message.
         <BoundActivitySummary
           disclosureIds={disclosureIds[index]!}
+          foldId={foldIds.get(index)}
           key={`line:${index}`}
           open={opened}
           run={run}
@@ -638,7 +830,7 @@ function ActivitySection({ checkpoints, children, ids }: TurnWorkSectionProps) {
       if (run.inside) {
         ;(lines[run.id] ??= {})[run.at] = line
       } else {
-        above.set(run.id, line)
+        above.set(run.id, [...(above.get(run.id) ?? []), line])
       }
 
       for (const [id, span] of opened ? [] : Object.entries(run.spans)) {
@@ -648,21 +840,22 @@ function ActivitySection({ checkpoints, children, ids }: TurnWorkSectionProps) {
 
     return {
       above,
-      context: runs.length
-        ? // Not `folded`: rows outside a line still page (`ToolHistoryWindow`), whichever lines are closed.
-          { activity, cutoffs: {}, folded: false, lateAfter: {}, lines, summaryOwned: NO_OWNED }
-        : null
+      context:
+        runs.length || boundFolds.length
+          ? // Not `folded`: rows outside a line still page (`ToolHistoryWindow`), whichever lines are closed.
+            { activity, cutoffs: {}, folded: false, lateAfter: {}, lines, summaryOwned: NO_OWNED }
+          : null
     }
-  }, [disclosureIds, open, runs])
+  }, [boundFolds, disclosureIds, open, openFolds, release, runs])
 
   const grouped = checkpoints && checkpoints.length > 1 ? new Set(checkpoints) : null
 
   return (
     <TurnWorkFoldContext.Provider value={context}>
-      <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
+      <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group" ref={root}>
         {ids.flatMap((id, index): ReactNode[] => {
           if (!grouped?.has(id)) {
-            return [above.get(id), children[index]]
+            return [...(above.get(id) ?? []), children[index]]
           }
 
           return id === checkpoints?.at(-1)

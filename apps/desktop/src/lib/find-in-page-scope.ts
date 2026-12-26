@@ -110,6 +110,8 @@ const PREVIEW_SCOPE_SELECTOR = '[data-find-scope="preview"]'
 const TREE_GROUP_ATTR = 'data-tree-group'
 const ACTIVE_ATTR = 'data-find-active'
 const ROOT_ATTR = 'data-find-root'
+/** The view the open find bar searches. */
+export const FIND_ROOT_SELECTOR = `[${ROOT_ATTR}]`
 const ROW_CONTAINER_SELECTOR = `[${FIND_ROW_ATTR}], [${FIND_ROW_START_ATTR}]`
 
 // ── Re-render watch ─────────────────────────────────────────────────────────

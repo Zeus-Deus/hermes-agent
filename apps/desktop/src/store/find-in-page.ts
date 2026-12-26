@@ -1,4 +1,5 @@
 import { atom } from 'nanostores'
+import { flushSync } from 'react-dom'
 
 import { $activeTreeGroup } from '@/components/pane-shell/tree/store'
 import {
@@ -151,6 +152,9 @@ export async function setFindQuery(query: string): Promise<void> {
   if (!prev.active) {
     return
   }
+
+  // A closed turn fold opens for the text it hides, and has to be drawn before the walk that finds it.
+  flushSync(() => $findInPage.set({ ...prev, query }))
 
   // An empty query runs the same path: it strips highlights and zeroes the
   // counter. With nothing to search — no chat surface (settings, command

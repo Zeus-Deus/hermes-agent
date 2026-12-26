@@ -31,6 +31,12 @@ afterEach(() => {
   $toolDisclosureStates.set({})
 })
 
+/** A finished turn folds whole (`turn-fold.ts`); its replies and lines are inside. */
+async function openTurn(container: HTMLElement) {
+  await waitFor(() => expect(container.querySelector('[data-turn-fold] button')).not.toBeNull())
+  fireEvent.click(container.querySelector('[data-turn-fold] button')!)
+}
+
 function command(id: number, result: unknown = { exit_code: 0, output: `output ${id}` }) {
   const args = { command: `build target-${id}` }
 
@@ -58,12 +64,14 @@ function transcript(content: unknown[], running = false) {
   )
 }
 
-it('keeps instructions, questions and the answer outside a paged activity disclosure', async () => {
+it('keeps instructions, questions and the answer of an opened turn outside a paged activity disclosure', async () => {
   const { container } = render(
     transcript([text('Which target?'), text('```sh\nnpm start\n```'), ...run(40), text('Build complete.')])
   )
 
   await screen.findByText('Build complete.')
+  expect(container.textContent).not.toContain('npm start')
+  await openTurn(container)
   const header = screen.getByText('Ran 40 commands')
   expect(container.textContent).toContain('Which target?')
   expect(container.textContent).toContain('npm start')
@@ -129,6 +137,7 @@ it('leaves changes and the current operation inline as a run grows, and counts a
   expect(container.textContent).toContain('target-9')
   rerender(transcript([...content, command(9), text('Done.')]))
   await waitFor(() => expect(container.textContent).toContain('Done.'))
+  await openTurn(container)
   expect(container.querySelector('[data-file-edit]')?.textContent).toContain('added line')
   expect(container.textContent).toContain('1 tool call failed')
   expect(container.textContent).not.toContain('target-9')

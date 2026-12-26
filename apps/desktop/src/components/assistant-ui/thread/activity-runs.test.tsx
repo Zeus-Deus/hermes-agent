@@ -58,7 +58,13 @@ const tree = (...messages: ThreadMessage[]) => (
   </ThreadRuntime>
 )
 
-const LINE = '[data-slot="aui_turn-work-summary"]'
+/** A finished turn folds whole (`turn-fold.ts`); these are about the lines inside it. */
+async function openTurn(container: HTMLElement) {
+  await waitFor(() => expect(container.querySelector('[data-turn-fold] button')).not.toBeNull())
+  fireEvent.click(container.querySelector('[data-turn-fold] button')!)
+}
+
+const LINE = '[data-activity-line]'
 const ROWS = `${LINE}, [data-tool-row], [data-slot="aui_thinking-disclosure"], [data-reply-content]`
 
 const seen = (container: HTMLElement) =>
@@ -94,6 +100,7 @@ const mixed = [
 describe('work log of the redesigned shell', () => {
   it('folds thoughts, mixed tools and a failure it got past into one line that owns up to the failure', async () => {
     const { container } = render(tree(bubble('a', [say('Starting.'), ...mixed, say('Done.')])))
+    await openTurn(container)
 
     await waitFor(() => expect(seen(container)).toHaveLength(3))
     const [first, line, last] = seen(container)
@@ -132,6 +139,7 @@ describe('work log of the redesigned shell', () => {
     const { container } = render(
       tree(bubble('a', [call(1), thought(2), edit(3), thought(4), call(5), broken(6), thought(7), say('It fails.')]))
     )
+    await openTurn(container)
 
     await waitFor(() => expect(seen(container).at(-1)).toBe('It fails.'))
     expect(seen(container)).toEqual([
@@ -152,6 +160,7 @@ describe('work log of the redesigned shell', () => {
     const { container } = render(
       tree(bubble('a', [call(1), call(2), delivery, call(4), call(5), crashed, thought(9), say('It crashed.')]))
     )
+    await openTurn(container)
 
     await waitFor(() => expect(seen(container).at(-1)).toBe('It crashed.'))
     expect(container.querySelectorAll(LINE)).toHaveLength(2)
@@ -166,6 +175,7 @@ describe('work log of the redesigned shell', () => {
     const { container } = render(
       tree(bubble('a', [say('Starting.'), call(1), call(2), delivery, call(4), call(5), say('Done.')]))
     )
+    await openTurn(container)
 
     await waitFor(() => expect(container.querySelectorAll(LINE)).toHaveLength(2))
     const second = container.querySelectorAll(LINE)[1]!

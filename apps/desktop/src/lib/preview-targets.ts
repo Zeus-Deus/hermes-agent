@@ -24,6 +24,10 @@ export function extractPreviewTargets(text: string): string[] {
   return targets
 }
 
+/** The previews a reply draws under its text. */
+export const drawnPreviewTargets = (text: string) =>
+  /(https?:\/\/|file:\/\/)/i.test(text) ? extractPreviewTargets(text) : []
+
 export function previewMarkdownHref(target: string): string {
   return `#preview/${encodeURIComponent(target)}`
 }

@@ -1,5 +1,10 @@
+import { flushSync } from 'react-dom'
+
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 import type { ReplyTarget } from '@/store/reply-target'
+
+/** Sent up from a message the reader is taken to, with the words quoted from it, so a turn fold hiding them opens. */
+export const UNFOLD_EVENT = 'hermes:unfold-turn'
 
 const HIGHLIGHT_ATTR = 'data-reply-highlight'
 const THREAD_CONTENT_SELECTOR = '[data-slot="aui_thread-content"]'
@@ -38,7 +43,7 @@ function targetElement(
  *  clicked quote header (or its transcript): split panes pass it so the query
  *  never jumps to the same id in a sibling pane. */
 export function jumpToReplyTarget(
-  target: Pick<ReplyTarget, 'messageId' | 'rowId'>,
+  target: Partial<Pick<ReplyTarget, 'excerpt'>> & Pick<ReplyTarget, 'messageId' | 'rowId'>,
   container?: Element | null
 ): boolean {
   const element = targetElement(target, container)
@@ -54,6 +59,11 @@ export function jumpToReplyTarget(
   }
 
   window.clearTimeout(highlightTimer)
+
+  // The quoted words may be folded away with their turn; the fold opens before the scroll measures them.
+  flushSync(() =>
+    element.dispatchEvent(new CustomEvent<string>(UNFOLD_EVENT, { bubbles: true, detail: target.excerpt ?? '' }))
+  )
 
   element.scrollIntoView?.({ behavior: prefersReducedMotion() ? 'auto' : 'smooth', block: 'center' })
   element.removeAttribute(HIGHLIGHT_ATTR)

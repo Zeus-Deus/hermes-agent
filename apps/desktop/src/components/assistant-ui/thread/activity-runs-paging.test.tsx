@@ -83,9 +83,12 @@ const settle = () =>
     }
   })
 
-const LINE = '[data-slot="aui_turn-work-summary"]'
+const LINE = '[data-activity-line]'
 const lines = (container: HTMLElement) => [...container.querySelectorAll<HTMLElement>(LINE)].map(el => el.textContent)
 const toggle = (container: HTMLElement) => fireEvent.click(container.querySelector(`${LINE} button`)!)
+
+/** A finished turn folds whole (`turn-fold.ts`); these are about the lines inside it. */
+const openTurn = (container: HTMLElement) => fireEvent.click(container.querySelector('[data-turn-fold] button')!)
 
 const steps = (container: HTMLElement) =>
   [...container.querySelectorAll('[data-tool-row]')].map(row => row.textContent?.match(/(?:step|file)-\d+/)?.[0])
@@ -95,6 +98,7 @@ describe('a closed activity line, the older-steps window and the first paint', (
     // The stretch opens with a call, so the tool group draws the line and could leave it for the backfill.
     const work = [call(0), ...range(60, 1).flatMap(n => [thought(n), call(n)])]
     const { container } = render(<Page messages={[bubble('a', [say('Starting.'), ...work, say('Done.')])]} />)
+    openTurn(container)
 
     expect(lines(container)).toEqual(['Ran 61 commands'])
     expect(steps(container)).toEqual([])
@@ -118,6 +122,7 @@ describe('a closed activity line, the older-steps window and the first paint', (
   it('pages the steps outside a line the same way whether that line is closed or open', async () => {
     const loose = range(60, 10).flatMap(n => [say(`note ${n}`), call(n)])
     const { container } = render(<Page messages={[bubble('a', [call(0), call(1), ...loose, say('Done.')])]} />)
+    openTurn(container)
     const newest = range(24, 46).map(n => `step-${n}`)
 
     await settle()

@@ -1,5 +1,6 @@
 import { hasReadableReasoning } from '@/lib/reasoning-blocks'
 import { isTodoToolName } from '@/lib/todos'
+import { effectiveToolCall } from '@/lib/tool-media-renderers'
 import { CONNECTION_CARD_KEY, isFileEditTool, isSilentTool, keepsWhenWorkFolded } from '@/lib/tool-render-class'
 
 import {
@@ -70,26 +71,50 @@ export interface ActivityRun {
 
 const STAYS_IN_PLACE = new Set(['clarify', 'delegate_task'])
 
-/** "Messaged X" is said to the reader, though it is sent through the terminal. */
+/** "Messaged X" is said to the reader, though it may be sent through the terminal. */
 export const isDelivery = ({ args, toolName }: Pick<ToolPart, 'args' | 'toolName'>) =>
-  toolName === 'terminal' && Boolean(deliveryTargetFromCommand(String(parseMaybeObject(args).command ?? '')))
+  toolName === 'message_agent' ||
+  (toolName === 'terminal' && Boolean(deliveryTargetFromCommand(String(parseMaybeObject(args).command ?? ''))))
 
-const exitCode = (tool: Pick<ToolPart, 'result' | 'toolName'>) =>
-  tool.toolName === 'terminal' ? (numberValue(parseMaybeObject(tool.result).exit_code ?? 0) ?? 0) : 0
+const RUNS_COMMANDS = new Set(['process', 'process_manage', 'terminal'])
+
+/** Of a command, or of the background process a call asked about. One the agent killed did not fail. */
+function exitCode({ args, result, toolName }: Pick<ToolPart, 'args' | 'result' | 'toolName'>): number {
+  // A reloaded chat has a tool loaded on demand under the bridge's name.
+  if (!RUNS_COMMANDS.has(effectiveToolCall({ args, toolName }).toolName ?? '')) {
+    return 0
+  }
+
+  const { completion_reason, exit_code } = parseMaybeObject(result)
+
+  return completion_reason === 'killed' ? 0 : (numberValue(exit_code ?? 0) ?? 0)
+}
 
 const seconds = (value: unknown) => (typeof value === 'number' && value > 0 ? value : undefined)
 
 /** What the line counts as failed. Exit 1 is usually a search without matches or a false test, so it is
  *  not counted once the agent got past it; as the last word of a stretch it stays in view (`callItem`). */
-const failed = (tool: Pick<ToolPart, 'isError' | 'result' | 'toolName'>) =>
+const failed = (tool: Pick<ToolPart, 'args' | 'isError' | 'result' | 'toolName'>) =>
   toolCallFailed(tool) || ![0, 1].includes(exitCode(tool))
 
 /** Cards and app replies that stay out of a line. An app call still running is a step like any other. */
-function isKept({ args, result, toolName }: ToolPart): boolean {
+export function isKept({ args, result, toolName }: ToolPart): boolean {
   const card = toolCardName(toolName, args)
   const runningAppCall = card === CONNECTION_CARD_KEY && toolName !== 'manage_connections' && result === undefined
 
   return !runningAppCall && keepsWhenWorkFolded({ result, toolName: card })
+}
+
+/** A nonzero exit is not a success here even where the row draws it neutral. */
+export function callState(part: ToolPart): Step['state'] {
+  if (part.result === undefined && part.completedAt === undefined && !part.isError) {
+    return 'pending'
+  }
+
+  const unfinished = part.result === undefined && !part.interrupted
+  const exited = exitCode(part) !== 0
+
+  return exited || (!completedSuccessfully(part) && (unfinished || failed(part))) ? 'failed' : 'done'
 }
 
 function callItem(part: ToolPart, index: number): Item | undefined {
@@ -103,19 +128,12 @@ function callItem(part: ToolPart, index: number): Item | undefined {
     return null
   }
 
-  const pending = part.result === undefined && part.completedAt === undefined && !part.isError
-  const unfinished = part.result === undefined && !part.interrupted
-
   return {
     call: part,
     completedAt: seconds(part.completedAt),
     index,
     startedAt: seconds(part.timestamp),
-    state: pending
-      ? 'pending'
-      : !completedSuccessfully(part) && (unfinished || failed(part) || exitCode(part) !== 0)
-        ? 'failed'
-        : 'done'
+    state: callState(part)
   }
 }
 
