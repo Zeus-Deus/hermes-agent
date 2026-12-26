@@ -88,7 +88,9 @@ def test_a_detached_result_lookup_never_scans_a_table(tmp_path, monkeypatch, sta
     monkeypatch.undo()
 
     assert first == again
-    reads = [s for s in statements if s.lstrip().upper().startswith(("SELECT", "WITH"))]
+    # FTS5 reads its own few-row config table on the first write to an index; that is not one of our lookups.
+    reads = [s for s in statements if s.lstrip().upper().startswith(("SELECT", "WITH"))
+             and not re.fullmatch(r"SELECT k, v FROM 'main'\.'messages_fts\w*_config'", s)]
     plan_conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     plans = {sql: [row[3] for row in plan_conn.execute("EXPLAIN QUERY PLAN " + sql)] for sql in reads}
     plan_conn.close()

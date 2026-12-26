@@ -710,7 +710,7 @@ def _schema_not_built(exc: BaseException) -> bool:
 # Hermes-owned FTS5 objects: the virtual tables and their shadow b-trees. Full-matched, so a
 # user-created lookalike (``archive_fts_data``) is not swept into the rebuildable set.
 _FTS_OBJECT_RE = re.compile(
-    r"messages_fts(_trigram|_cjk)?(_data|_idx|_content|_docsize|_config|_segdir|_segments)?"
+    r"messages_fts(_trigram|_cjk|_chat)?(_data|_idx|_content|_docsize|_config|_segdir|_segments)?"
 )
 _INTEGRITY_TREE_RE = re.compile(r"\bTree (\d+)\b")
 _INTEGRITY_MISSING_INDEX_RE = re.compile(r"missing from index (\S+)")
@@ -931,7 +931,7 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
             # FTS5 read probe: partial shadow-table corruption makes MATCH/snippet/rank raise while integrity_check
             # reports healthy. MATCH '""' (empty phrase) parses, scans zero rows and exercises the shadow tables;
             # FTS5 rejects MATCH ''.
-            for fts_table in _FTS_TABLES:
+            for fts_table in (*_FTS_TABLES, "messages_fts_chat"):
                 try:
                     conn.execute(f"SELECT 1 FROM {fts_table} WHERE {fts_table} MATCH '\"\"' LIMIT 1").fetchone()
                 except sqlite3.DatabaseError as exc:
@@ -960,7 +960,7 @@ def _db_opens_cleanly(db_path: Path) -> Optional[str]:
                              (probe_session_id, "_health_probe", time.time()))
                 conn.execute("INSERT INTO messages (session_id, role, content, timestamp) VALUES (?, ?, ?, ?)",
                              (probe_session_id, "user", "_fts_health_probe", time.time()))
-                for fts_table in _FTS_TABLES:
+                for fts_table in (*_FTS_TABLES, "messages_fts_chat"):
                     try:
                         conn.execute(f"INSERT INTO {fts_table}({fts_table}) VALUES('flush')")
                     except sqlite3.OperationalError as exc:
@@ -1226,6 +1226,8 @@ def _strategy_rebuild_fts(conn: sqlite3.Connection, home: Path) -> None:
     for table_name in _FTS_TABLES:
         with contextlib.suppress(sqlite3.OperationalError):  # table absent (FTS disabled / trigram off)
             conn.execute(f"INSERT INTO {table_name}({table_name}) VALUES('rebuild')")
+    from persistence.sqlite.conversation._store.chat_index import discard_chat_index
+    discard_chat_index(conn)  # the gateway's housekeeping builds a new one
 
 
 def _strategy_reindex(conn: sqlite3.Connection, _home: Path) -> None:

@@ -19,6 +19,7 @@ from persistence.sqlite._schema import _enter_fts_fail_open, _mark_fts_detached,
 from persistence.sqlite._schema_ddl import (
     FTS_STALE_KEY, FTS_TOOL_CONTENT_PREFIX_CHARS, FTS_TRIGRAM_EXCLUDED_SOURCES, fts_trigram_session_sql,
 )
+from persistence.sqlite.conversation._store.chat_index import CHAT_ROLES, conversation_target
 from persistence.sqlite.conversation._store.messages import _decode_content, _row_to_message_dict, get_messages_around
 from persistence.sqlite.conversation._store.uid_projection import has_uid_index, recall_visible_sql, search_representative_sql, search_timestamp_sql
 from persistence.sqlite.conversation._store.sessions import list_sessions_rich
@@ -543,18 +544,21 @@ def _attribute_ranked_corruption(
     return exc
 
 
-def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_sql: str, **kwargs) -> list[dict[str, Any]]:
+def _fts_match_read(holder: StoreHolder, table: str, match_query: str, order_by_sql: str, *,
+                    conversation: bool = False, **kwargs) -> list[dict[str, Any]]:
     """One MATCH read whose corruption error is attributed inside ``_read_retrying_ioerr``'s callback,
     before the storage-health latch sees it (see ``_attribute_ranked_corruption``). A probe IOERR that
-    outlasts the retry budget is published and raised here as the original, unattributed error."""
+    outlasts the retry budget is published and raised here as the original, unattributed error.
+    *conversation*: message text only, from the index that serves it in this read's snapshot."""
     def read(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-        sql, params = _fts_match_sql(table, match_query, order_by_sql, conn=conn, **kwargs)
+        index, match = conversation_target(conn, match_query) if conversation else (table, match_query)
+        sql, params = _fts_match_sql(index, match, order_by_sql, conn=conn, **kwargs)
         try:
             return conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
             raise
         except sqlite3.DatabaseError as exc:
-            attributed = _attribute_ranked_corruption(conn, table, match_query, order_by_sql, exc)
+            attributed = _attribute_ranked_corruption(conn, index, match, order_by_sql, exc)
             if attributed is exc:
                 raise
             raise attributed from exc
@@ -735,6 +739,7 @@ def search_messages(
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
     compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
+    conversation_text: bool = False,
 ) -> list[dict[str, Any]]:
     """:meth:`_search_messages_impl` plus one log line per slow search with the routing
     path taken. Threshold HERMES_SEARCH_SLOW_MS (default 1000; 0 logs every call)."""
@@ -748,7 +753,8 @@ def search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter,
                 limit=limit, offset=offset, sort=sort, include_inactive=include_inactive, fields=fields,
                 after_ts=after_ts, before_ts=before_ts, session_ids=session_ids,
-                compacted_in_session=compacted_in_session, sender_scope=sender_scope)
+                compacted_in_session=compacted_in_session, sender_scope=sender_scope,
+                conversation_text=conversation_text)
         return rows
     finally:
         # The slow-search line times the search itself; the wait for admission is reported beside it, so a fast
@@ -798,6 +804,7 @@ def _search_messages_impl(
     include_inactive: bool = False, fields: Optional[Collection[str]] = None,
     after_ts: Optional[int] = None, before_ts: Optional[int] = None, session_ids: Optional[list[str]] = None,
     compacted_in_session: str | list[str] | None = None, sender_scope: Optional[SenderScope] = None,
+    conversation_text: bool = False,
 ) -> list[dict[str, Any]]:
     """FTS5 search across session messages (keywords, ``"phrases"``, AND/OR/NOT, ``prefix*``).
     Returns snippet + session metadata + 1-message context per hit; ``fields`` selects a
@@ -806,10 +813,15 @@ def _search_messages_impl(
     by default; compaction-archived rows ARE included; ``include_inactive`` = every row.
     ``after_ts``/``before_ts`` bound ``sessions.started_at`` on every route (FTS5, CJK,
     trigram, LIKE fallback); so does ``session_ids`` (search
-    inside those sessions only)."""
+    inside those sessions only). ``conversation_text``: user and assistant text only, without the
+    zero-result retries."""
     result_fields = _search_message_fields(fields)
     if not query or not query.strip():
         return []
+    if conversation_text:
+        role_filter = [role for role in role_filter or CHAT_ROLES if role in CHAT_ROLES]
+        if not role_filter:
+            return []
     if compacted_in_session is not None and not isinstance(compacted_in_session, str):
         return _search_left_live_pages(
             holder, query, compacted_in_session, limit=limit, offset=offset, sort=sort, fields=fields,
@@ -861,7 +873,7 @@ def _search_messages_impl(
         "sender_scope": sender_scope,
     }
     try:
-        matches = _search_indexed(holder, query, route)
+        matches = (_search_conversation if conversation_text else _search_indexed)(holder, query, route)
     except _FtsBackfillPending:
         # Apply filters, ordering and pagination once across indexed and unindexed rows.
         return _search_messages_stale(holder, query, limit, offset, sort, filters, result_fields)
@@ -942,6 +954,21 @@ def _search_left_live_pages(holder: StoreHolder, query: str, owners: list[str], 
                                         result_fields=_search_message_fields(fields))
     return [row for sid in owners for row in _search_messages_impl(
         holder, query, limit=limit, offset=offset, sort=sort, fields=fields, compacted_in_session=sid, **filters)]
+
+
+def _search_conversation(holder: StoreHolder, query: str, route: _SearchRoute) -> list[dict[str, Any]]:
+    """What was said, exact terms only: a caller that wants more goes on to the full search, whose retries
+    would otherwise put loose matches ahead of exact ones in tool output."""
+    if _contains_cjk(query):
+        return _search_cjk(holder, query, False, route)
+    try:
+        return _fts_match_read(holder, "messages_fts", query, conversation=True, **route)
+    except sqlite3.OperationalError:
+        return []  # FTS5 syntax error despite sanitization
+    except sqlite3.DatabaseError as exc:
+        if not _detach_fts_for_search(holder, exc):
+            raise
+        return []
 
 
 def _search_indexed(holder: StoreHolder, query: str, route: _SearchRoute) -> list[dict[str, Any]]:

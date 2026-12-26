@@ -31,6 +31,7 @@ from persistence.sqlite._state.common import (
     escape_like as _escape_like, fts_rebuild_admission,
 )
 from persistence.sqlite._state.holders import _read_proc_argv
+from persistence.sqlite.conversation._store.chat_index import invalidate_chat_index, settle_chat_index
 from storage_errors import is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from ._schema_ddl import (
@@ -1164,6 +1165,7 @@ def _init_schema(holder: StoreHolder, *, for_fts_repair: bool = False):
     elif fts5_available:
         _init_fts(holder, cursor)
         _stamp_settled_fts_layout(holder, cursor)
+        settle_chat_index(cursor, fts5=holder._fts_enabled)
     conn.commit()
     # After the commit: the repair takes its own write transaction, and only once per store.
     advance_legacy_refusal_repair(holder, conn)
@@ -1653,10 +1655,9 @@ def _warn_fts5_unavailable(holder: StoreHolder, exc: sqlite3.OperationalError) -
 
 def _drop_fts_triggers(cursor: sqlite3.Cursor) -> None:
     for trigger in _FTS_TRIGGERS:
-        try:
+        with contextlib.suppress(sqlite3.OperationalError):
             cursor.execute(f"DROP TRIGGER IF EXISTS {trigger}")
-        except sqlite3.OperationalError:
-            pass
+    invalidate_chat_index(cursor)
 
 
 def _ensure_fts_schema(holder: StoreHolder, cursor: sqlite3.Cursor, table_name: str, ddl: str) -> bool:

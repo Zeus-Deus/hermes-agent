@@ -1079,6 +1079,33 @@ _SESSION_COMPACT_EXCLUDED = frozenset(
 )
 
 
+def _title_match_sql(row: str, needle: str) -> tuple[str, list[Any]]:
+    """Title or id contains *needle*, also with the title's punctuation stripped so ``an94`` finds ``AN-94``."""
+    params = [f"%{_escape_like(needle)}%"] * 2
+    sql = f"LOWER(COALESCE({row}.title, '')) LIKE ? ESCAPE '\\' OR LOWER({row}.id) LIKE ? ESCAPE '\\'"
+    if compact_needle := re.sub(r"[\W_]+", "", needle):
+        sql += (f" OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE({row}.title, '')),"
+                " '-', ''), '_', ''), '.', ''), ' ', '') LIKE ? ESCAPE '\\'")
+        params.append(f"%{_escape_like(compact_needle)}%")
+    return f"({sql})", params
+
+
+def _search_seed_filter(id_needle: str, search_needle: str) -> Optional[tuple[str, list[Any]]]:
+    """Seeds for a searching chain walk: the sessions that match and their ancestors. Any other row's chain has no
+    match, and walking every chain of a store to find that out was most of the time a sidebar search took."""
+    matches: list[tuple[str, list[Any]]] = []
+    if id_needle:
+        matches.append(("LOWER(hit.id) LIKE ? ESCAPE '\\'", [f"%{_escape_like(id_needle)}%"]))
+    if search_needle:
+        matches.append(_title_match_sql("hit", search_needle))
+    if not matches:
+        return None
+    return ("s.id IN (WITH RECURSIVE up(id) AS ("
+            f"SELECT hit.id FROM sessions hit WHERE {' OR '.join(sql for sql, _ in matches)} "
+            "UNION SELECT p.parent_session_id FROM up JOIN sessions p ON p.id = up.id WHERE p.parent_session_id IS NOT NULL"
+            ") SELECT id FROM up)"), [value for _, values in matches for value in values]
+
+
 def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> tuple[str, list[Any]]:
     """Extend ``where_sql`` with the id_query / search_query filters: a row is admitted when its own
     id or any id in its forward compression chain matches (search also matches titles and a
@@ -1094,20 +1121,10 @@ def _chain_search_where(where_sql: str, id_needle: str, search_needle: str) -> t
         )
         params.append(like(id_needle))
     if search_needle:
-        compact_needle = re.sub(r"[\W_]+", "", search_needle)
-        search_clause = (
-            "EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
-            " WHERE cq.root_id = s.id AND (LOWER(COALESCE(cs.title, '')) LIKE ? ESCAPE '\\'"
-            " OR LOWER(cq.cur_id) LIKE ? ESCAPE '\\'"
-        )
-        params.extend([like(search_needle)] * 2)
-        if compact_needle:
-            search_clause += (
-                " OR REPLACE(REPLACE(REPLACE(REPLACE(LOWER(COALESCE(cs.title, '')),"
-                " '-', ''), '_', ''), '.', ''), ' ', '') LIKE ? ESCAPE '\\'"
-            )
-            params.append(like(compact_needle))
-        clauses.append(search_clause + "))")
+        title_sql, title_params = _title_match_sql("cs", search_needle)
+        clauses.append("EXISTS (SELECT 1 FROM chain cq JOIN sessions cs ON cs.id = cq.cur_id"
+                       f" WHERE cq.root_id = s.id AND {title_sql})")
+        params.extend(title_params)
     if not clauses:
         return where_sql, params
     combined = " AND ".join(clauses)
@@ -1365,8 +1382,9 @@ def list_sessions_rich(
         # a child, at LIMIT 1 or 200.
         id_needle = (id_query or "").strip().lower()
         search_needle = (search_query or "").strip().lower()
-        seed_where = where_sql if (id_needle or search_needle) else _where_sql(where_clauses + [
-            "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)"])
+        seed_filter, seed_params = _search_seed_filter(id_needle, search_needle) or (
+            "EXISTS (SELECT 1 FROM sessions _seed_c WHERE _seed_c.parent_session_id = s.id)", [])
+        seed_where = _where_sql([*where_clauses, seed_filter])
         outer_where, id_params = _chain_search_where(where_sql, id_needle, search_needle)
         query = f"""
                 WITH RECURSIVE chain(root_id, cur_id) AS (
@@ -1407,7 +1425,7 @@ def list_sessions_rich(
                 {prompt_join}
                 ORDER BY _effective_last_active DESC, s.started_at DESC, s.id DESC
             """
-        params = params + params + id_params + [limit, offset]  # WHERE binds twice (seed + outer)
+        params = params + seed_params + params + id_params + [limit, offset]  # WHERE binds twice (seed + outer)
     else:
         query = f"""
                 {select_head}{_sql_session_last_active("s")} AS last_active

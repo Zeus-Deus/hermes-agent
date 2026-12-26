@@ -16,6 +16,33 @@ interface SearchScope {
   profile: string
 }
 
+interface ScopeHit {
+  connectionId?: string
+  profile: string
+  reported?: null | number
+  row: SessionInfo
+}
+
+function mergeHits(hits: readonly ScopeHit[]) {
+  const rows = new Map<string, SessionInfo>()
+  const reportedActivity = new Map<string, number>()
+
+  for (const { connectionId, profile, row, reported } of hits) {
+    const owned: SessionInfo = { ...row, connection_id: connectionId, profile }
+    const key = sessionRowKey(owned)
+
+    if (!rows.has(key)) {
+      rows.set(key, owned)
+
+      if (typeof reported === 'number' && Number.isFinite(reported)) {
+        reportedActivity.set(key, reported)
+      }
+    }
+  }
+
+  return { rows: [...rows.values()], reportedActivity }
+}
+
 /** Only v2 searches the union of agents; classic keeps its existing search contract. */
 export function useSimplifiedSessionSearch(query: string) {
   const profiles = useStore($profiles)
@@ -99,9 +126,31 @@ export function useSimplifiedSessionSearch(query: string) {
     // Stamped once: a connection switch mid-flight must not relabel rows that answer the old one.
     const ambientStamp = getApiRequestConnection() ?? undefined
 
-    const timer = window.setTimeout(async () => {
-      const results = await Promise.allSettled(
-        targets.map(async scope => {
+    const timer = window.setTimeout(() => {
+      // One slot per scope, in target order: a late answer adds rows without reordering earlier scopes.
+      const answers = targets.map((): ScopeHit[] => [])
+      let waiting = targets.length
+      let rejected = 0
+
+      const publish = () => {
+        if (cancelled) {
+          return
+        }
+
+        setState({
+          ...mergeHits(answers.flat()),
+          pending: waiting > 0,
+          failed: targets.length > 0 && rejected === targets.length
+        })
+      }
+
+      if (!waiting) {
+        publish()
+      }
+
+      // Each machine's hits show when it answers; a slow one holds back only its own.
+      targets.forEach(async (scope, index) => {
+        try {
           const response = await hermesApi<SessionSearchResponse>({
             ...capabilityScoped(scope),
             path: `/api/sessions/search?q=${encodeURIComponent(query)}&profile=${encodeURIComponent(scope.profile)}`
@@ -116,7 +165,7 @@ export function useSimplifiedSessionSearch(query: string) {
           const connectionId = sameMachine ? ambientStamp : scope.connectionId
 
           // Canonical chats have their own row and opening flow; never expose ordinary session actions.
-          return response.results
+          answers[index] = response.results
             .filter(hit => hit.title !== CANONICAL_CHAT_TITLE)
             .map(hit => ({
               connectionId,
@@ -124,38 +173,13 @@ export function useSimplifiedSessionSearch(query: string) {
               row: searchResultToSession(hit),
               reported: hit.last_active
             }))
-        })
-      )
-
-      if (!cancelled) {
-        const hits = results.flatMap(result => (result.status === 'fulfilled' ? result.value : []))
-        const rows = new Map<string, SessionInfo>()
-        const reportedActivity = new Map<string, number>()
-
-        for (const { connectionId, profile, row, reported } of hits) {
-          const owned: SessionInfo = {
-            ...row,
-            connection_id: connectionId,
-            profile
-          }
-          const key = sessionRowKey(owned)
-
-          if (!rows.has(key)) {
-            rows.set(key, owned)
-
-            if (typeof reported === 'number' && Number.isFinite(reported)) {
-              reportedActivity.set(key, reported)
-            }
-          }
+        } catch {
+          rejected += 1
         }
 
-        setState({
-          rows: [...rows.values()],
-          reportedActivity,
-          pending: false,
-          failed: results.length > 0 && results.every(result => result.status === 'rejected')
-        })
-      }
+        waiting -= 1
+        publish()
+      })
     }, 200)
 
     return () => {

@@ -11,7 +11,7 @@ import json
 import re
 import threading
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from persistence import MessageId, ProfileScope, RowVisibility, SessionId
@@ -561,12 +561,13 @@ class InMemorySessionSearch:
                         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
                         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None,
                         before_ts: Optional[int] = None, session_ids: Optional[Sequence[str]] = None,
-                        compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None) -> tuple[SearchHit, ...]:
+                        compacted_in_session: str | Sequence[str] | None = None, sender_scope: Optional[SenderScope] = None,
+                        conversation_text: bool = False) -> tuple[SearchHit, ...]:
         if compacted_in_session is not None and not isinstance(compacted_in_session, str):
             return tuple(hit for sid in compacted_in_session for hit in self.search_messages(
                 query, source_filter=source_filter, exclude_sources=exclude_sources, role_filter=role_filter, limit=limit,
                 offset=offset, sort=sort, include_inactive=include_inactive, fields=fields, after_ts=after_ts, before_ts=before_ts,
-                session_ids=session_ids, compacted_in_session=sid, sender_scope=sender_scope))
+                session_ids=session_ids, compacted_in_session=sid, sender_scope=sender_scope, conversation_text=conversation_text))
         scope = self._backend.scope
         projection = _search_fields(fields)
         if not query or not query.strip():
@@ -580,7 +581,9 @@ class InMemorySessionSearch:
             row, include_inactive=include_inactive or left_live is not None, source_filter=source_filter,
             exclude_sources=exclude_sources, role_filter=role_filter, after_ts=after_ts, before_ts=before_ts,
             session_ids=session_ids, sender_scope=sender_scope) and (left_live is None or row.id in left_live) and (include_inactive or row.recallable)]
-        tool_route = bool(role_filter) and "tool" in (role_filter or ())
+        if conversation_text:
+            pool = [replace(row, tool_name=None, tool_calls=None) for row in pool if row.role in ("user", "assistant")]
+        tool_route = not conversation_text and bool(role_filter) and "tool" in (role_filter or ())
         if tool_route:
             found = _tool_route(pool, text, sort, limit, offset)
         elif any(_is_cjk(char) for char in text):
@@ -591,9 +594,9 @@ class InMemorySessionSearch:
                 found = _word_route(pool, parse_query(text), sort, limit, offset)
             except QuerySyntaxError:
                 return ()
-            if not found:
+            if not found and not conversation_text:
                 found = _substring_retry(pool, text, sort, limit, offset)
-            relaxed = _or_relaxed(text) if not found else None
+            relaxed = _or_relaxed(text) if not found and not conversation_text else None
             if relaxed is not None:
                 try:
                     found = _word_route(pool, parse_query(relaxed), sort, limit, offset)

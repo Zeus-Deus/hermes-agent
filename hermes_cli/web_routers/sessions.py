@@ -27,7 +27,7 @@ from fastapi.responses import StreamingResponse
 
 from tui_gateway import git_probe
 
-from hermes_cli.session_listing import subagent_listing_scope
+from hermes_cli.session_listing import SUBAGENT_SOURCE, subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
 from hermes_cli.web_server_sessions import (
@@ -625,20 +625,31 @@ async def search_sessions(
             prefix_query = " ".join(
                 tok if tok.startswith('"') or tok.endswith("*") else tok + "*"
                 for tok in re.findall(r'"[^"]*"|\S+', q.strip()))
-            # Over-fetch so lineage dedup can still surface `limit` distinct
-            # conversations when several hits collapse onto one root.
-            matches = store.search.search_messages(
-                prefix_query, source_filter=include_sources,
-                exclude_sources=exclude_list or None, limit=max(safe_limit * 5, 50),
-                fields=("session_id", "role", "snippet", "source", "model", "session_started"))
-            for m in matches:
-                if len(seen) >= safe_limit:
-                    break
-                add_lineage_result(
-                    m.session_id,
-                    hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+            # Subagent runs stay out like in the session list; a caller that names sources decides itself.
+            message_excludes = exclude_list
+            if not (include_sources or exclude_list):
+                message_excludes = subagent_listing_scope(
+                    _session_db_path_for_profile(profile).parent, exclude_sources=[SUBAGENT_SOURCE])[1]
 
-            # Title matches fill any remaining slots (#66242): the FTS index
+            def add_message_matches(**scope) -> None:
+                # Over-fetch so lineage dedup can still surface `limit` distinct
+                # conversations when several hits collapse onto one root.
+                matches = store.search.search_messages(
+                    prefix_query, source_filter=include_sources,
+                    exclude_sources=message_excludes or None, limit=max(safe_limit * 5, 50),
+                    fields=("session_id", "role", "snippet", "source", "model", "session_started"), **scope)
+                for m in matches:
+                    if len(seen) >= safe_limit:
+                        break
+                    add_lineage_result(
+                        m.session_id,
+                        hit_payload(m.snippet, m.role, m.source, m.model, m.session_started))
+
+            # What was said comes first: tool output is most of a store, and ranked together it
+            # buries the chat being looked for.
+            add_message_matches(conversation_text=True)
+
+            # Title matches come next (#66242): the FTS index
             # only covers message content, so a term that lives solely in a
             # manually-set sessions.title would otherwise return nothing. The
             # DB layer already knows how to LIKE-match titles across the whole
@@ -667,6 +678,9 @@ async def search_sessions(
                     add_lineage_result(
                         sid, hit_payload(preview or f"Session title matched: {q.strip()}",
                                          None, row.source, row.model, row.started_at, entry.last_active))
+            # Tool output and tool calls fill what is left: some things are only found there.
+            if len(seen) < safe_limit:
+                add_message_matches()
             return {"results": list(seen.values())}
 
         # FTS over a large state.db is the slowest read here; keep it (and the uninitialized-store

@@ -471,3 +471,25 @@ def test_retry_deferred_search_recovery_is_false_with_nothing_deferred(backend, 
     assert store_a.search.retry_deferred_search_recovery() is False
     assert store_a.search.retry_deferred_search_recovery() is False
     assert ids(backend, scope_a, "web_search") == [rows[3]]
+
+
+def test_conversation_text_searches_only_what_was_said(backend, scope_a):
+    lex = seed_rows(backend, scope_a, "lex", LEXICON)
+    calls = backend.open(scope_a).search.seed_message("lex", "assistant", "hello", timestamp=T0 + 50, tool_calls=(
+        {"id": "c1", "type": "function", "function": {"name": "quick", "arguments": "{}"}},))
+
+    def said(query, **kwargs):
+        return set(ids(backend, scope_a, query, conversation_text=True, **kwargs))
+    # CONTRACT: only user and assistant content matches, not tool rows, tool names or tool-call JSON.
+    assert said("quick") == named(lex, [0, 4, 6, 7, 14])
+    assert calls in ids(backend, scope_a, "quick")
+    assert said("dep*") == named(lex, [1])
+    assert said('"quick brown"') == named(lex, [0, 7]) and said("needle OR deploy") == named(lex, [1, 2])
+    # CONTRACT: a role filter narrows it; a tool role leaves nothing.
+    assert said("quick", role_filter=["assistant", "tool"]) == named(lex, [6])
+    assert said("quick", role_filter=["tool"]) == set()
+    # CONTRACT: no substring or any-term retry on a miss.
+    assert said("oncaten") == set() and ids(backend, scope_a, "oncaten") == [lex[5]]
+    assert said("quick haystack") == set() and ids(backend, scope_a, "quick haystack")
+    # CONTRACT: CJK text keeps its substring match.
+    assert said("服务端") == named(lex, [11])

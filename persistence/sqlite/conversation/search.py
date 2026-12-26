@@ -65,7 +65,10 @@ class SQLiteSessionSearch:
             ensure_uid_index(holder)
             from persistence.sqlite.conversation._store.rare_rows import backfill_rare_rows
             backfill_rare_rows(holder)
-            return retry_deferred_fts_recovery(holder)
+            recovered = retry_deferred_fts_recovery(holder)
+            from persistence.sqlite.conversation._store.chat_index import backfill_chat_index
+            backfill_chat_index(holder)
+            return recovered
 
     def search_messages(
         self, query: str, *, source_filter: Optional[Sequence[str]] = None,
@@ -73,7 +76,7 @@ class SQLiteSessionSearch:
         limit: int = 20, offset: int = 0, sort: SearchSort = SearchSort.RELEVANCE, include_inactive: bool = False,
         fields: Optional[Collection[str]] = None, after_ts: Optional[int] = None, before_ts: Optional[int] = None,
         session_ids: Optional[Sequence[str]] = None, compacted_in_session: str | Sequence[str] | None = None,
-        sender_scope: Optional[SenderScope] = None,
+        sender_scope: Optional[SenderScope] = None, conversation_text: bool = False,
     ) -> tuple[SearchHit, ...]:
         holder = self._store.holder()
         with refusals(holder):
@@ -83,7 +86,7 @@ class SQLiteSessionSearch:
                 include_inactive=include_inactive, fields=fields, after_ts=after_ts, before_ts=before_ts,
                 session_ids=_optional_list(session_ids), compacted_in_session=(
                     compacted_in_session if isinstance(compacted_in_session, str) else _optional_list(compacted_in_session)),
-                sender_scope=sender_scope)
+                sender_scope=sender_scope, conversation_text=conversation_text)
         return tuple(_hit(match) for match in matches)
 
     def any_term_query(self, query: str) -> Optional[str]:

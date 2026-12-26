@@ -281,3 +281,34 @@ it('skips cached $profiles when the active owner connection is deferred or unrea
   expect(result.current.failed).toBe(false)
   expect(search).not.toHaveBeenCalled()
 })
+
+it('shows a fast scope while a slow one is still searching, and keeps the scope order when it answers', async () => {
+  $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+  $profiles.set([
+    { name: 'slow', is_default: false },
+    { name: 'fast', is_default: false }
+  ] as typeof $profiles.value)
+  let answerSlow = (_: unknown) => {}
+  vi.spyOn(api, 'hermesApi').mockImplementation(request =>
+    String(request.path).includes('profile=slow')
+      ? new Promise<never>(resolve => (answerSlow = resolve as typeof answerSlow))
+      : (Promise.resolve({ results: [{ ...hit, session_id: 'fast-hit' }] }) as Promise<never>)
+  )
+  const { result, rerender } = renderHook(({ query }) => useSimplifiedSessionSearch(query), {
+    initialProps: { query: 'found' }
+  })
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['fast-hit']))
+  expect(result.current.pending).toBe(true)
+
+  await act(async () => answerSlow({ results: [{ ...hit, session_id: 'slow-hit' }] }))
+  expect(result.current.rows.map(row => row.id)).toEqual(['slow-hit', 'fast-hit'])
+  expect(result.current.pending).toBe(false)
+
+  // An answer to a query the user has replaced must not come back.
+  rerender({ query: 'other' })
+  await waitFor(() => expect(result.current.rows.map(row => row.id)).toEqual(['fast-hit']))
+  const answerStale = answerSlow
+  rerender({ query: '' })
+  await act(async () => answerStale({ results: [{ ...hit, session_id: 'stale' }] }))
+  expect(result.current.rows).toEqual([])
+})

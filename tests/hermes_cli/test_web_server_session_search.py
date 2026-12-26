@@ -102,6 +102,7 @@ class _FakeStore:
         exclude_sources=None,
         limit=20,
         fields=None,
+        conversation_text=False,
     ):
         assert query == "20260603*"
         type(self).requested_fields = fields
@@ -194,7 +195,7 @@ def test_desktop_session_search_merges_id_matches_before_content_matches(monkeyp
     assert _FakeStore.opened_read_only is True
 
 
-def test_desktop_session_search_stamps_the_requested_profile(monkeypatch):
+def test_desktop_session_search_stamps_the_requested_profile(monkeypatch, tmp_path):
     monkeypatch.setattr(
         _rt_sessions, "_cron_profile_home", lambda profile: (profile, None)
     )
@@ -203,7 +204,7 @@ def test_desktop_session_search_stamps_the_requested_profile(monkeypatch):
         "_open_session_db_for_profile",
         lambda profile, *, read_only: _store_of(_FakeStore(read_only=read_only)),
     )
-    monkeypatch.setattr(_rt_sessions, "_session_db_path_for_profile", lambda profile: None)
+    monkeypatch.setattr(_rt_sessions, "_session_db_path_for_profile", lambda profile: tmp_path / "state.db")
 
     response = asyncio.run(
         _rt_sessions.search_sessions(q="20260603", limit=2, profile="worker")
@@ -215,7 +216,7 @@ def test_desktop_session_search_stamps_the_requested_profile(monkeypatch):
     } == {("worker", False)}
 
 
-def test_desktop_session_search_attaches_profile_to_rich_results(monkeypatch):
+def test_desktop_session_search_attaches_profile_to_rich_results(monkeypatch, tmp_path):
     class _RichFakeStore(_FakeStore):
         def get_session_rich_row(self, session_id):
             return {
@@ -243,7 +244,7 @@ def test_desktop_session_search_attaches_profile_to_rich_results(monkeypatch):
         "_open_session_db_for_profile",
         lambda profile, *, read_only: _store_of(_RichFakeStore(read_only=read_only)),
     )
-    monkeypatch.setattr(_rt_sessions, "_session_db_path_for_profile", lambda profile: None)
+    monkeypatch.setattr(_rt_sessions, "_session_db_path_for_profile", lambda profile: tmp_path / "state.db")
     response = asyncio.run(_rt_sessions.search_sessions(q="20260603", limit=1, profile="personal"))
     assert response["results"][0]["profile"] == "personal"
     assert response["results"][0]["title"] == "Custom Title"
@@ -268,7 +269,7 @@ class _DeepLineageStore(_FakeStore):
         return []  # pragma: no cover - content-hit path only in this test
 
     def search_messages(self, query, source_filter=None, exclude_sources=None,
-                        limit=20, fields=None):
+                        limit=20, fields=None, conversation_text=False):
         return [{
             "session_id": self.MID,
             "snippet": "content hit inside a deep lineage",
