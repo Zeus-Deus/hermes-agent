@@ -91,8 +91,17 @@ const groupLabel = (group: StatusGroup, s: Translations['statusStack']) => {
   return group.type === 'subagent' ? s.subagents(group.items.length) : s.background(group.items.length)
 }
 
-const hasRunningTodo = (group: StatusGroup) =>
-  group.type === 'todo' && group.items.some(item => item.todoStatus === 'in_progress' && item.state === 'running')
+const runningTodos = (group: StatusGroup) =>
+  group.type === 'todo' ? group.items.filter(item => item.todoStatus === 'in_progress' && item.state === 'running') : []
+
+const runningIndicator = (running: ComposerStatusItem[], ariaLabel: string) =>
+  running.length > 0 ? (
+    <GlyphSpinner
+      ariaLabel={ariaLabel}
+      className="text-[0.8rem] leading-none text-muted-foreground/80"
+      spinner="braille"
+    />
+  ) : undefined
 
 /** The redesign's tray motion (HADESK-465): it grows up out of the composer in 340ms and folds
  *  back in 260ms, the fade always the shorter of the two, on a curve with no overshoot. */
@@ -282,33 +291,31 @@ export function ComposerStatusStack({ onSubmit, queue, sessionId }: ComposerStat
       continue
     }
 
+    const row = (item: ComposerStatusItem) => (
+      <StatusItemRow
+        interactive={Boolean(actionSessionId)}
+        item={item}
+        key={item.id}
+        onDismiss={onDismissStatus}
+        onOpen={() => openSubagent(item)}
+        onStop={onStopStatus}
+      />
+    )
+
+    const running = runningTodos(group)
+
     sections.push({
       key: group.type,
       node: (
         <StatusSection
-          collapsedIndicator={
-            hasRunningTodo(group) ? (
-              <GlyphSpinner
-                ariaLabel={t.statusStack.running}
-                className="text-[0.8rem] leading-none text-muted-foreground/80"
-                spinner="braille"
-              />
-            ) : undefined
-          }
+          collapsedIndicator={runningIndicator(running, t.statusStack.running)}
           defaultCollapsed={tasks.groupCollapsed(group.type)}
           icon={<Codicon className="text-muted-foreground/70" name={GROUP_ICON[group.type]} size="0.8rem" />}
           label={groupLabel(group, t.statusStack)}
+          // A long plan opens on the task being worked on; the header unfolds the rest.
+          preview={running.length > 0 ? running.map(row) : undefined}
         >
-          {group.items.map(item => (
-            <StatusItemRow
-              interactive={Boolean(actionSessionId)}
-              item={item}
-              key={item.id}
-              onDismiss={onDismissStatus}
-              onOpen={() => openSubagent(item)}
-              onStop={onStopStatus}
-            />
-          ))}
+          {group.items.map(row)}
         </StatusSection>
       )
     })

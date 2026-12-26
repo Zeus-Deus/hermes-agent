@@ -65,7 +65,52 @@ it('offers a collapsed read-only checklist from an idle session, without a runni
   expect(screen.queryByLabelText('Running')).toBeNull()
 })
 
-it('auto-expands only todos and keeps other groups closed as activity arrives', () => {
+it('opens a long plan on its running task, unfolds on press, and starts small again on the next visit', () => {
+  const todos = [
+    { id: 'done', content: 'Finished task', status: 'completed' as const },
+    { id: 'now', content: 'Running task', status: 'in_progress' as const },
+    { id: 'later', content: 'Later task', status: 'pending' as const }
+  ]
+  $todosBySession.set({ other: todos, owner: todos })
+  const visit = (sessionId: string) => (
+    <MemoryRouter initialEntries={['/settings']}>
+      <ComposerStatusStack queue={null} sessionId={sessionId} />
+    </MemoryRouter>
+  )
+  const header = () => screen.getByRole('button', { name: /Tasks 1\/3/ })
+  const expectSmall = () => {
+    expect(header().getAttribute('aria-expanded')).toBe('false')
+    expect(screen.getByText('Running task')).toBeTruthy()
+    expect(screen.queryByText('Finished task')).toBeNull()
+    expect(screen.queryByText('Later task')).toBeNull()
+  }
+  const view = render(visit('owner'))
+  expectSmall()
+
+  fireEvent.click(header())
+  for (const { content } of todos) {
+    expect(screen.getAllByText(content)).toHaveLength(1)
+  }
+
+  view.rerender(visit('other'))
+  expectSmall()
+  view.rerender(visit('owner'))
+  expectSmall()
+
+  // The small view follows the plan as the agent moves on.
+  act(() =>
+    $todosBySession.set({
+      owner: todos.map(todo => ({
+        ...todo,
+        status: todo.id === 'later' ? ('in_progress' as const) : ('completed' as const)
+      }))
+    })
+  )
+  expect(screen.getByText('Later task')).toBeTruthy()
+  expect(screen.queryByText('Running task')).toBeNull()
+})
+
+it('shows only the running todo and keeps other groups closed as activity arrives', () => {
   $todosBySession.set({ owner: [{ id: 'todo', content: 'Visible todo', status: 'in_progress' }] })
   $goalsBySession.set({ owner: { status: 'active', title: 'Hidden legacy goal', updatedAt: 1 } })
   $backgroundStatusBySession.set({

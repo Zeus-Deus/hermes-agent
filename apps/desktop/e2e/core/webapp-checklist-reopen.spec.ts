@@ -61,7 +61,7 @@ test('switching back mid-reply does not replay a finished checklist', async () =
         const observer = new MutationObserver(() => {
           const panel = window.document.querySelector('[data-slot="composer-status-stack"]')
 
-          if (panel?.textContent?.includes('Check colors')) {
+          if (panel?.textContent?.includes('Tasks 1/1')) {
             flashed = true
           }
         })

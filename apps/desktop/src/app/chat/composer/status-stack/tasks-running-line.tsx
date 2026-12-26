@@ -86,7 +86,7 @@ export function useSimpleTasks(input: SimpleTasksInput): SimpleTasks {
   return {
     count,
     expanded,
-    groupCollapsed: type => type !== 'todo' && !expanded,
+    groupCollapsed: type => type === 'todo' || !expanded,
     pollSubagents: runningSubagents > 0,
     runningBackground,
     showGroup,
