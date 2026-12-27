@@ -739,8 +739,9 @@ button.portal-section-title:hover {
   border-radius: var(--portal-sidebar-chat-radius);
 }
 
-.portal-branch-list .portal-row-mark:empty,
-.portal-session-item[data-linked-role='parent'] .portal-row-mark:empty {
+/* Ordinary branches omit an empty mark. Linked rows keep the status column so
+   reading a chat doesn't shift its merge icon, title or owner label. */
+.portal-branch-list:not([data-slot='session-links-list']) .portal-row-mark:empty {
   display: none;
 }
 

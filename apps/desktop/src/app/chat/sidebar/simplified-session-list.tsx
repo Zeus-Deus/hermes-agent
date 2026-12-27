@@ -25,6 +25,7 @@ import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timesta
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
 import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import { RowButton } from '@/components/ui/row-button'
 import {
   isKeyboardFocusVisible,
@@ -38,7 +39,7 @@ import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
-import { ChevronDown, ChevronRight, CornerDownRight, Link, MoreHorizontal } from '@/lib/icons'
+import { ChevronDown, ChevronRight, CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
@@ -1290,7 +1291,9 @@ function LinkedSessionGroup({ linked, ...parent }: SessionRowProps & { linked: S
               key={sessionRowKey(row)}
               linkedAgent={parent.agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default')}
               linkedRole="child"
-              linkMarker={<Link aria-hidden className="size-3.5 shrink-0 text-(--ui-text-tertiary)" />}
+              linkMarker={
+                <Codicon aria-hidden className="shrink-0 text-(--ui-text-tertiary)" name="git-merge" size={16} />
+              }
               row={row}
               selected={isSelected(row)}
             />

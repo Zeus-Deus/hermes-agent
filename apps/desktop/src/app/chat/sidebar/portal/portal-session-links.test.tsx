@@ -1,3 +1,5 @@
+import './portal-sidebar.css'
+
 import { atom, SESSION_LINKS_AREA, type SessionLink } from '@hermes/plugin-sdk'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
@@ -133,6 +135,23 @@ it('nests a live native row across owners, retaining its route, status and indep
   act(() => disposers.splice(0).forEach(dispose => dispose()))
   expect(owner('Planning')).not.toBe(owner('Research'))
   expect($sessions.get()).toEqual([main, worker])
+})
+
+it('keeps a status slot and merge icon on linked chats after they are read', () => {
+  const { links } = mount()
+  act(() => links.set([{ parent, child }]))
+  const mark = () => screen.getByText('Research').closest('.portal-session-row')!.querySelector('.portal-row-mark')!
+
+  expect(mark().getAttribute('data-state')).toBe('unread')
+  expect(mark().nextElementSibling?.classList.contains('codicon-git-merge')).toBe(true)
+  const display = getComputedStyle(mark()).display
+  expect(display).not.toBe('none')
+
+  act(() => $sessions.set([main, { ...worker, unread: false }]))
+  expect(mark().getAttribute('data-state')).toBe('idle')
+  expect(mark().childElementCount).toBe(0)
+  expect(getComputedStyle(mark()).display).toBe(display)
+  expect(mark().nextElementSibling?.classList.contains('codicon-git-merge')).toBe(true)
 })
 
 it('keeps a selected nested chat in view instead of scrolling to its offscreen owner', () => {
