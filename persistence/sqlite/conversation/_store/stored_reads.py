@@ -239,7 +239,7 @@ def segment_page_messages(holder: StoreHolder, segment: str, *, latest: bool, af
     return [(message, keys[message["_row_id"]]) for message in messages], len(raw) == count, edge, start
 
 
-def _transcript_cursor_slot(conn, segment: str, durable: int) -> Optional[int]:
+def _transcript_cursor_slot(conn, segment: str, durable: int, *, bounded: bool = False) -> Optional[int]:
     """The slot ``_CURSOR_*_SQL`` find for *durable*, or None (the message was rewound or deleted)."""
     row = conn.execute(_CURSOR_ROW_SQL, {"sid": segment, "durable": durable}).fetchone()
     if row is None:
@@ -255,7 +255,7 @@ def _transcript_cursor_slot(conn, segment: str, durable: int) -> Optional[int]:
         # live occurrences only the particular live row can advance this cursor.
         shown = conn.execute(
             f"SELECT {slot_sql('m')} FROM messages m WHERE m.session_id = :sid AND m.message_uid = :uid "
-            f"AND (m.active = 1 OR m.compacted = 1){DISPLAY_VISIBLE_SQL}{uid_admit_sql(conn, 'm', sid=':sid')} "
+            f"AND (m.active = 1 OR m.compacted = 1){DISPLAY_VISIBLE_SQL}{uid_admit_sql(conn, 'm', sid=':sid', bounded=bounded)} "
             "ORDER BY m.id = :durable DESC, m.id LIMIT 1",
             {"sid": segment, "uid": row["message_uid"], "durable": durable}).fetchone()
         if shown is not None:

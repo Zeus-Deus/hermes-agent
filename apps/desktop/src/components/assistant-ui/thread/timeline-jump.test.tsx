@@ -147,3 +147,46 @@ describe('timeline jump marker', () => {
     expect(viewport.dataset.timelineJumping).toBeUndefined()
   })
 })
+
+describe('a jump that takes a moment', () => {
+  async function start() {
+    const mounted = mount(12)
+    Object.defineProperty(mounted.viewport, 'clientHeight', { configurable: true, value: 800 })
+    await act(async () => {
+      fireEvent.click(mounted.host.querySelector('[data-timeline-id]')!)
+      await Promise.resolve()
+    })
+
+    return mounted
+  }
+
+  it('survives the tail of a scroll and gives way to a deliberate one', async () => {
+    const { requests, viewport } = await start()
+
+    act(() => void fireEvent.wheel(viewport, { deltaY: 120 }))
+    expect(requests[0].signal.aborted).toBe(false)
+
+    act(() => void fireEvent.wheel(viewport, { deltaY: -400 }))
+    expect(requests[0].signal.aborted).toBe(true)
+  })
+
+  it('says it is loading only once the wait is noticeable', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const { host, requests } = await start()
+      expect(host.querySelector('[role="status"]')).toBeNull()
+
+      act(() => void vi.advanceTimersByTime(200))
+      expect(host.querySelector('[role="status"]')).not.toBeNull()
+
+      await act(async () => {
+        requests[0].complete(false)
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(host.querySelector('[role="status"]')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

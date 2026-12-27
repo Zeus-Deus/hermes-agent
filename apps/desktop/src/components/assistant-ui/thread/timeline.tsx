@@ -30,6 +30,9 @@ const VIEWPORT = '[data-slot="aui_thread-viewport"]'
 /** How long a wheel or touch scroll keeps the resting-hidden rail visible. */
 const SCROLL_REVEAL_MS = 900
 
+/** A jump that answers faster than this shows no loading state: a flash reads as a glitch. */
+const SLOW_JUMP_MS = 150
+
 /** A kept-alive neighbor must never receive this rail's navigation. */
 export const ownViewport = (root: HTMLElement | null): HTMLElement | null =>
   (root?.closest('[data-session-anchor]') ?? document).querySelector<HTMLElement>(VIEWPORT)
@@ -154,6 +157,9 @@ const ActiveThreadTimeline: FC = () => {
   const marked = useRef<HTMLElement | null>(null)
   const [activeIndex, setActiveIndex] = useState(0)
   const [loadingId, setLoadingId] = useState<string | null>(null)
+  const [slow, setSlow] = useState(false)
+  // Wheel travel since the pending jump was asked for, or null once it moves the transcript.
+  const strayWheel = useRef<number | null>(null)
 
   const cancelJump = useCallback(() => {
     pending.current?.abort()
@@ -165,6 +171,19 @@ const ActiveThreadTimeline: FC = () => {
   }, [])
 
   useEffect(() => cancelJump, [cancelJump, view])
+
+  useEffect(() => {
+    if (loadingId === null) {
+      return
+    }
+
+    const timer = window.setTimeout(() => setSlow(true), SLOW_JUMP_MS)
+
+    return () => {
+      window.clearTimeout(timer)
+      setSlow(false)
+    }
+  }, [loadingId])
 
   const jump = useCallback(
     async (id: string) => {
@@ -196,6 +215,7 @@ const ActiveThreadTimeline: FC = () => {
         }
       }
 
+      strayWheel.current = 0
       setLoadingId(id)
       triggerHaptic('selection')
 
@@ -242,6 +262,7 @@ const ActiveThreadTimeline: FC = () => {
           return
         }
 
+        strayWheel.current = null
         const start = viewport.scrollTop
         const turn = node.closest<HTMLElement>('[data-slot="aui_turn-pair"]') ?? node
 
@@ -279,6 +300,23 @@ const ActiveThreadTimeline: FC = () => {
       }
     },
     [cancelJump, indexedEntries, indexComplete, indexFailed, loadMore, railEntries]
+  )
+
+  // The wheel rarely stops dead at a click, so the tail of a scroll must not drop the jump it was aimed at.
+  // Travelling half a screen while the page loads, or any wheel once it moves, is the user taking over.
+  const onWheel = useCallback(
+    (event: WheelEvent) => {
+      if (strayWheel.current !== null && pending.current && marked.current) {
+        strayWheel.current += Math.abs(event.deltaY)
+
+        if (strayWheel.current < marked.current.clientHeight / 2) {
+          return
+        }
+      }
+
+      cancelJump()
+    },
+    [cancelJump]
   )
 
   // One identity across renders, so a tick that did not change does not re-render (timeline-rail).
@@ -346,7 +384,7 @@ const ActiveThreadTimeline: FC = () => {
 
     resize.observe(viewport)
     viewport.addEventListener('scroll', schedule, { passive: true })
-    viewport.addEventListener('wheel', cancelJump, { passive: true })
+    viewport.addEventListener('wheel', onWheel, { passive: true })
     schedule()
 
     return () => {
@@ -354,9 +392,9 @@ const ActiveThreadTimeline: FC = () => {
       observer.disconnect()
       resize.disconnect()
       viewport.removeEventListener('scroll', schedule)
-      viewport.removeEventListener('wheel', cancelJump)
+      viewport.removeEventListener('wheel', onWheel)
     }
-  }, [cancelJump, railEntries, history.isHistorical])
+  }, [onWheel, railEntries, history.isHistorical])
 
   // The user moving through the transcript shows the rail for a moment (the redesign keeps it out of
   // sight at rest; redesign.css). Wheel and touch only: a streaming reply's own follow-scroll is not
@@ -395,6 +433,7 @@ const ActiveThreadTimeline: FC = () => {
   return (
     <div
       aria-label="Conversation timeline"
+      data-loading={slow ? '' : undefined}
       data-slot="thread-timeline"
       data-suppress-pane-reveal=""
       ref={root}
@@ -409,12 +448,12 @@ const ActiveThreadTimeline: FC = () => {
         height: `min(${railEntries.length * 0.4375}rem, 50%)`
       }}
     >
-      <TimelineRail
-        activeIndex={activeIndex}
-        entries={railEntries}
-        loadingId={loadingId}
-        onJump={jumpTo}
-      />
+      <TimelineRail activeIndex={activeIndex} entries={railEntries} loadingId={loadingId} onJump={jumpTo} />
+      {slow && (
+        <div className="thread-timeline-status" role="status">
+          {t.common.loading}
+        </div>
+      )}
     </div>
   )
 }

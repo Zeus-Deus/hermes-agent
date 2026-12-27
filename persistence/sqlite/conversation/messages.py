@@ -726,12 +726,13 @@ class SQLiteMessageRepository:
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
+        counts: bool = True,
     ) -> Optional[PromptPage]:
         holder = self._store.holder()
         with _refusals(holder, session_id):
             result = timeline.get_session_messages_around(
                 holder, session_id, row_id, limit=limit,
-                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
+                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names, counts=counts)
         if result is None:
             return None
         page = result["pagination"]

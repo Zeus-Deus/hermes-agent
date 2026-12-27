@@ -469,3 +469,70 @@ def test_rotated_lineage_lists_the_request_once_and_jumps_like_messages_with_ste
     jump = client.get(f"/api/sessions/timeline-tip/messages/around?row_id={entries[1]['row_id']}&limit=4").json()
     assert (jump["pagination"]["offset"], jump["pagination"]["total"]) == (at, len(ids))
     assert [m["id"] for m in jump["messages"]] == ids[at:at + 4]
+
+
+def _around(client, row_id, **params):
+    response = client.get("/api/sessions/timeline-root/messages/around", params={"row_id": row_id, **params})
+    assert response.status_code == 200
+    body = response.json()
+    return [row["id"] for row in body["messages"]], body["pagination"]
+
+
+def _full_projection(monkeypatch, client, row_id, **params):
+    from persistence.sqlite.conversation._store import timeline
+    with monkeypatch.context() as patched:
+        patched.setattr(timeline, "_seek_prompt_page", lambda *args: None)
+        return _around(client, row_id, **params)
+
+
+def test_jump_by_keyset_reads_the_page_the_full_projection_reads(timeline_store, monkeypatch):
+    """Rewound, re-carried and archived rows around every prompt: same rows, position and page flags, and a page
+    asked for without counts differs only in carrying no position."""
+    db, client, _ = timeline_store
+    _append_batch(db, "timeline-root", [
+        {"role": role, "content": f"{role} {i}"} for i in range(8) for role in ("user", "assistant")])
+    ids = [row["id"] for row in transcript_rows(db, "timeline-root")]
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 1 WHERE id < ?", (ids[12],))
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (ids[3],))  # rewound
+    # Compaction stored the first prompt again, and a merged row took a removed one back.
+    _write_sql(db, "UPDATE messages SET message_uid = (SELECT message_uid FROM messages WHERE id = ?) WHERE id = ?", (ids[0], ids[12]))
+    _write_sql(db, "UPDATE messages SET absorbed_message_uids = (SELECT json_array(message_uid) FROM messages WHERE id = ?) WHERE id = ?",
+               (ids[3], ids[5]))
+    prompts = [entry["row_id"] for entry in client.get("/api/sessions/timeline-root/timeline").json()["entries"]]
+    assert len(prompts) == 7
+    for row_id in prompts:
+        for limit in (1, 3, 120):
+            expected = _full_projection(monkeypatch, client, row_id, limit=limit)
+            assert _around(client, row_id, limit=limit) == expected
+            rows, position = _around(client, row_id, limit=limit, counts=False)
+            assert rows == expected[0]
+            assert position == expected[1] | {"offset": None, "total": None}
+
+
+def test_jump_keeps_a_row_whose_slot_owner_is_hidden(timeline_store, monkeypatch):
+    """A steer that stands in the slot of a removed message has no owner row to page through: the jump must notice
+    and project the chat, or the steer silently drops out of the page."""
+    db, client, _ = timeline_store
+    _append_batch(db, "timeline-root", [{"role": "user", "content": text} for text in ("one", "two", "three", "four", "five")])
+    first, archived, steer, removed, last = [row["id"] for row in transcript_rows(db, "timeline-root")]
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 1 WHERE id = ?", (archived,))
+    _write_sql(db, "UPDATE messages SET display_kind = 'steer' WHERE id = ?", (steer,))
+    # Changing the kind clears the row's slot, so the borrowed one is written after it.
+    _write_sql(db, "UPDATE messages SET display_order = ?, display_identity = x'01' WHERE id = ?", (archived, steer))
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 0, message_uid = (SELECT message_uid FROM messages "
+                   "WHERE id = ?) WHERE id = ?", (archived, removed))
+    rows, _position = _around(client, first, counts=False)
+    assert rows == _full_projection(monkeypatch, client, first)[0] == [first, steer, last]
+
+
+def test_jump_follows_a_prompt_compaction_stored_again_but_not_a_rewound_one(timeline_store):
+    """A client can hold a prompt's row id across a compaction that retires that row for a fresh copy."""
+    db, client, _ = timeline_store
+    _append_batch(db, "timeline-root", [{"role": "user", "content": text} for text in ("one", "two", "three")])
+    _first, held, copy = [row["id"] for row in transcript_rows(db, "timeline-root")]
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (held,))
+    around = "/api/sessions/timeline-root/messages/around"
+    assert client.get(around, params={"row_id": held}).status_code == 404
+    _write_sql(db, "UPDATE messages SET message_uid = (SELECT message_uid FROM messages WHERE id = ?) WHERE id = ?", (held, copy))
+    rows, position = _around(client, held)
+    assert (rows, position["offset"], position["row_id"]) == ([copy], 1, copy)

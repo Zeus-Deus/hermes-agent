@@ -15,16 +15,17 @@ from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, legacy_copy_filter, not_a_later_copy_sql,
 )
 from persistence.sqlite.conversation._store.messages import (
-    _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_set, _encode_content,
+    _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_rows_from_conn, _display_set, _encode_content,
     _REMOVED_IDENTITY_COLUMNS, _resume_lineage_ids, _row_to_message_dict,
 )
 from persistence.sqlite.conversation._store.messages_sql import (
-    _DISPLAY_ACTIVE_CLAUSE, DISPLAY_VISIBLE_SQL, _lineage_rows_sql,
+    _DISPLAY_ACTIVE_CLAUSE, _DISPLAY_INDEX_MISSING_SQL, DISPLAY_VISIBLE_SQL, _lineage_rows_sql,
 )
 from persistence.sqlite.conversation._store.rare_rows import ABSORBED, USER, rare_ids_query, rare_ids_sql
+from persistence.sqlite.conversation._store.stored_reads import _transcript_cursor_slot
 from persistence.sqlite.conversation._store.sql_common import _in_one_read, _placeholders
 from persistence.sqlite.conversation._store.uid_projection import (
-    UID_INDEX, has_uid_index, shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp,
+    UID_INDEX, has_uid_index, merged_row_ids_sql, shown_id_sql, slot_sql, uid_admit_sql, with_earliest_timestamps, with_timestamp,
 )
 from persistence.sqlite.conversation._store.tool_preview import (
     build_tool_preview_select, fetch_rows_by_ids_with_preview,
@@ -302,7 +303,7 @@ def _register_functions(db, conn):
 
 
 def get_session_messages_around(
-    db, session_id, row_id, *, limit=120, tool_preview_chars=None, extra_whole_tool_names=frozenset(),
+    db, session_id, row_id, *, limit=120, tool_preview_chars=None, extra_whole_tool_names=frozenset(), counts=True,
 ):
     """Read at most *limit* display rows starting at an exact human prompt.
 
@@ -316,23 +317,88 @@ def get_session_messages_around(
         if page is None:
             return None
         rows, offset, total = page
+        has_older, has_newer = offset > 0, offset + len(rows) < total
     else:
-        found = _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names)
+        found = _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names, counts)
         if found is None:
             return None
-        rows, offset, total = found
+        rows, offset, total, has_older, has_newer = found
     messages = [_row_to_message_dict(db, row, warn_context="timeline jump", summary_flag=True) for row in rows]
     return {"messages": messages, "pagination": {
-        "row_id": row_id, "limit": limit, "returned": len(messages), "order": "oldest",
+        # The row the page starts at: *row_id*, or the copy that shows its message now (_carried_row_id).
+        "row_id": messages[0]["id"], "limit": limit, "returned": len(messages), "order": "oldest",
         "offset": offset, "total": total,
-        "has_older": offset > 0,
-        "has_newer": offset + len(messages) < total,
+        "has_older": has_older,
+        "has_newer": has_newer,
     }}
 
 
-def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names):
+def _slots_sql(conn, *, bounded):
+    """FROM/WHERE of the rows of session ``?1`` that own a display slot, one per displayed message."""
+    return (f"FROM messages INDEXED BY idx_messages_session_id WHERE session_id = ?1{_DISPLAY_ACTIVE_CLAUSE}"
+            f"{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}"
+            f"{uid_admit_sql(conn, 'messages', bounded=bounded)} AND {slot_sql('messages')} = id")
+
+
+def _seekable(conn, session_id):
+    """Whether keyset paging shows exactly what :func:`_display_rows_sql` projects. A slot is paged through the row
+    whose id it is, but a displayed row can hold a slot whose owner is hidden or keyed apart (a steer or summary
+    carrier of a removed message), and only the full projection finds that one. Rows outside their own slot are few
+    and the index alone names them, so asking costs far less than projecting."""
+    if (not has_uid_index(conn) or merged_row_ids_sql(conn, "?1") is None
+            or conn.execute(_DISPLAY_INDEX_MISSING_SQL, (session_id,)).fetchone()):
+        return False
+
+    def shown(alias):
+        return (f"({alias}.active = 1 OR {alias}.compacted = 1){DISPLAY_VISIBLE_SQL.replace('display_metadata', alias + '.display_metadata')}"
+                f"{not_a_later_copy_sql(alias)}{uid_admit_sql(conn, alias, bounded=True)}")
+    return conn.execute(
+        "SELECT 1 FROM messages AS m INDEXED BY idx_messages_display_page WHERE m.session_id = ?1 "
+        "AND (m.display_order <> m.id OR m.id IN (SELECT link.display_order FROM messages AS link "
+        "INDEXED BY idx_messages_display_page WHERE link.session_id = ?1 AND link.display_order > link.id "
+        "AND (link.active = 1 OR link.compacted = 1))) "
+        f"AND {shown('m')} AND NOT EXISTS (SELECT 1 FROM messages AS base WHERE base.id = {slot_sql('m')} "
+        f"AND base.session_id = m.session_id AND base.display_order = m.display_order AND {slot_sql('base')} = base.id "
+        f"AND {shown('base')}) LIMIT 1", (session_id,)).fetchone() is None
+
+
+def _seek_prompt_page(conn, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names, counts):
+    """The page from prompt *row_id* by keyset: it costs what its rows cost, however long the chat is.
+    ``offset``/``total`` walk every slot, so they are read only for *counts*. None where only the full projection
+    can answer."""
+    slot = _transcript_cursor_slot(conn, session_id, row_id, bounded=True) if _seekable(conn, session_id) else None
+    if slot is None:
+        return None
+    rows = _display_rows_from_conn(conn, session_id, limit=limit + 1, after=slot - 1, bounded=True,
+                                   tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
+    if not rows or rows[0]["id"] != row_id:
+        return None
+    older = conn.execute(f"SELECT 1 {_slots_sql(conn, bounded=True)} AND id < ?2 ORDER BY id DESC LIMIT 1",
+                         (session_id, slot)).fetchone() is not None
+    offset = total = None
+    if counts:
+        total, offset = conn.execute(f"SELECT COUNT(*), COALESCE(SUM(id < ?2), 0) {_slots_sql(conn, bounded=False)}",
+                                     (session_id, slot)).fetchone()
+    return rows[:limit], offset, total, older, len(rows) > limit
+
+
+def _carried_row_id(conn, session_id, row_id):
+    """The row that shows *row_id*'s message now. Compaction stores a carried prompt again under its uid and retires
+    the row a client may still hold; a rewound prompt has no visible copy and stays unknown."""
+    if not has_uid_index(conn):
+        return row_id
+    copy = conn.execute(
+        f"SELECT m.id FROM messages AS o JOIN messages AS m INDEXED BY {UID_INDEX} ON m.session_id = o.session_id "
+        "AND m.message_uid IS NOT NULL AND m.message_uid = o.message_uid WHERE o.id = ? AND o.session_id = ? "
+        "AND o.message_uid != '' AND o.active = 0 AND o.compacted = 0 AND (m.active = 1 OR m.compacted = 1) "
+        "ORDER BY m.active DESC, m.id LIMIT 1", (row_id, session_id)).fetchone()
+    return row_id if copy is None else copy[0]
+
+
+def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names, counts=True):
     with _snapshot(db) as conn:
         _register_functions(db, conn)
+        row_id = _carried_row_id(conn, session_id, row_id)
         anchor = conn.execute(
             "SELECT content, display_kind, _compressed_summary, display_metadata FROM messages "
             "WHERE session_id = ? AND id = ? AND role = 'user' AND (active = 1 OR compacted = 1)",
@@ -340,6 +406,9 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
         ).fetchone()
         if anchor is None or not _prompt_preview(db, *anchor):
             return None
+        page = _seek_prompt_page(conn, session_id, row_id, limit, tool_preview_chars, extra_whole_tool_names, counts)
+        if page is not None:
+            return page
         sql = _display_rows_sql(conn, session_id)
         params = {"sid": session_id, "row_id": row_id, "limit": limit}
         selected = conn.execute(sql + """
@@ -348,7 +417,7 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
         if selected is None:
             return None
         params["start"] = selected["sort_id"]
-        counts = conn.execute(sql + """
+        tally = conn.execute(sql + """
             SELECT COUNT(*) AS total, COALESCE(SUM(sort_id < :start), 0) AS offset FROM display_rows
         """, params).fetchone()
         if tool_preview_chars is not None:
@@ -364,7 +433,8 @@ def _segment_prompt_page(db, session_id, row_id, limit, tool_preview_chars, extr
         """, row_params).fetchall()
         if legacy_copy_filter(conn):
             rows = with_earliest_timestamps(conn, session_id, rows)
-    return rows, counts["offset"], counts["total"]
+    offset, total = tally["offset"], tally["total"]
+    return rows, offset, total, offset > 0, offset + len(rows) < total
 
 
 def _lineage_timeline(db, lineage, *, limit, after_row_id):

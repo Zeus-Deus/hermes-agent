@@ -1317,9 +1317,9 @@ def _row_to_message_dict(holder: StoreHolder, row, *, warn_context: str, summary
 def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = None,
                             offset: int = 0, latest: bool = False, after: Optional[int] = None,
                             tool_preview_chars: Optional[int] = None,
-                            extra_whole_tool_names: frozenset[str] = frozenset()):
+                            extra_whole_tool_names: frozenset[str] = frozenset(), bounded: bool = False):
     """One display-history projection for normal reads and transactional verification. *after*: keyset
-    paging past that ``display_order`` (before it when *latest*)."""
+    paging past that ``display_order`` (before it when *latest*). *bounded*: see :func:`uid_admit_sql`."""
     direction = "DESC" if latest else "ASC"
     slot = slot_sql("messages")
     keyset_params = [] if after is None else [int(after)]
@@ -1329,7 +1329,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
             conn, "chosen", limit=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
     else:
         select_cols, preview_params = "chosen.*", []
-    filters = f"{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}{uid_admit_sql(conn, 'messages')}{keyset} AND {slot} = id"
+    filters = f"{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}{uid_admit_sql(conn, 'messages', bounded=bounded)}{keyset} AND {slot} = id"
     source = "SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)"
     candidates = source.format("idx_messages_session_id") + filters
     if after is not None and latest:
@@ -1346,7 +1346,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    SELECT candidate.id FROM messages AS candidate
                    WHERE candidate.session_id = ?
                      AND candidate.display_order = page.display_order AND {slot_sql("candidate")} = page.position
-                     AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql("candidate")}{uid_admit_sql(conn, "candidate")}
+                     AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql("candidate")}{uid_admit_sql(conn, "candidate", bounded=bounded)}
                    ORDER BY {display_copy_order_sql("candidate")} LIMIT 1
                )
                ORDER BY page.position ASC""",

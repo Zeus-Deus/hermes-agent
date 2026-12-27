@@ -1646,7 +1646,7 @@
   opacity: 0;
 }
 
-:root[data-shell='portal'] [data-slot='thread-timeline']:is(:hover, :focus-within, [data-scrolling]) {
+:root[data-shell='portal'] [data-slot='thread-timeline']:is(:hover, :focus-within, [data-scrolling], [data-loading]) {
   opacity: 1;
 }
 

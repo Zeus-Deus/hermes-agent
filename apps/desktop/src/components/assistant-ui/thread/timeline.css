@@ -53,6 +53,22 @@
   animation: timeline-loading 700ms ease-in-out infinite alternate;
 }
 
+/* A slow jump, said beside the rail and not over the transcript the reader still has. */
+.thread-timeline-status {
+  position: absolute;
+  top: 50%;
+  right: 100%;
+  transform: translateY(-50%);
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--ui-stroke-secondary);
+  border-radius: 0.375rem;
+  background: var(--ui-bg-elevated);
+  color: var(--ui-text-secondary);
+  font-size: 0.75rem;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
 @keyframes timeline-loading {
   to {
     opacity: 0.3;

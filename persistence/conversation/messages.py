@@ -1137,8 +1137,8 @@ class PromptPage:
     row_id: MessageId
     limit: int
     returned: int
-    offset: int
-    total: int
+    offset: Optional[int]
+    total: Optional[int]
     has_older: bool
     has_newer: bool
 
@@ -1380,8 +1380,9 @@ class MessageRepository(Protocol):
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
+        counts: bool = True,
     ) -> Optional[PromptPage]:
-        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt."""
+        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt. Without ``counts`` a store may leave ``offset`` and ``total`` None."""
         ...
 
     def read_display_message(

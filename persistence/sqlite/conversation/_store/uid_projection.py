@@ -28,6 +28,7 @@ from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite.conversation._store.compaction_display import legacy_copy_filter, not_a_later_copy_sql
 
 from persistence.sqlite.conversation._store.messages_sql import logger
+from persistence.sqlite.conversation._store.rare_rows import ABSORBED, covered_from, rare_ids_query
 
 UID_INDEX = "idx_messages_session_any_uid"
 # The re-statement frame's ASCII lead (a JSON-encoded parts list stores its em dash as ``\u2014``).
@@ -269,9 +270,38 @@ def _not_taken_back_sql(conn, alias: str, *, sid: str, by_uid: bool) -> str:
             f"SELECT uid FROM gone WHERE uid NOT IN ({standing})))")
 
 
-def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False, indexed: bool = True) -> str:
+def merged_row_ids_sql(conn, sid: str) -> Optional[str]:
+    """The session's merged rows from ``message_rare_rows``, or None while its walk is unfinished (or on a
+    schema without them): finding them would read the whole session."""
+    if covered_from(conn) or conn.execute(
+            "SELECT 1 FROM pragma_table_info('messages') WHERE name = 'absorbed_message_uids'").fetchone() is None:
+        return None
+    return rare_ids_query(conn, sid, ABSORBED)[0]
+
+
+def _not_taken_back_page_sql(alias: str, *, sid: str, absorbed: str) -> str:
+    """:func:`_not_taken_back_sql` for a bounded page: the same newest-removal against newest-visible-naming
+    comparison, asked per archived row through the uid index, so a page costs what its rows cost and not what
+    the session's removed rows cost. *absorbed*: the ids of the few merged rows, read once per statement."""
+    merged = (f"SELECT named.value AS uid, MAX(CASE WHEN r.active = 0 AND r.compacted = 0 THEN r.id END) AS gone, "
+              f"MAX(CASE WHEN r.active = 1 OR r.compacted = 1 THEN r.id END) AS kept FROM messages AS r "
+              f"JOIN {_absorbed_uids_sql('r')} AND r.id IN ({absorbed}) AND +r.session_id = {sid} GROUP BY named.value")
+
+    def own(state):
+        return (f"COALESCE((SELECT MAX(o.id) FROM messages AS o INDEXED BY {UID_INDEX} WHERE o.session_id = {sid} "
+                f"AND o.message_uid IS NOT NULL AND o.message_uid = {alias}.message_uid AND {state}), 0)")
+    gone, kept = own("o.active = 0 AND o.compacted = 0"), own("(o.active = 1 OR o.compacted = 1)")
+    return (f" AND NOT ({alias}.active = 0 AND COALESCE({alias}.message_uid, '') != '' "
+            f"AND CASE WHEN {alias}.message_uid IN (SELECT uid FROM ({merged})) "
+            f"THEN (SELECT MAX({gone}, COALESCE(x.gone, 0)) > MAX({kept}, COALESCE(x.kept, 0)) "
+            f"FROM ({merged}) AS x WHERE x.uid = {alias}.message_uid) ELSE {gone} > {kept} END)")
+
+
+def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False, indexed: bool = True,
+                  bounded: bool = False) -> str:
     """Filter keeping the *alias* rows that take a display slot under :func:`choose`, less a message the user
-    took back (:func:`_not_taken_back_sql`).
+    took back (:func:`_not_taken_back_sql`). *bounded*: the statement reads one page, so that check is asked per
+    row (:func:`_not_taken_back_page_sql`); over a whole session the one set per statement is cheaper.
 
     With ``idx_messages_session_any_uid`` each check is an indexed lookup of the row's own uid, so a page costs
     what its rows cost. Without it (an old database opened read-only, or before the deferred build ran) a
@@ -281,7 +311,9 @@ def uid_admit_sql(conn, alias: str, *, sid: str = "?1", users_only: bool = False
         return _occurrence_sql(name) + not_a_later_copy_sql(name, users_only=users_only, indexed=indexed)
 
     by_uid = has_uid_index(conn)
-    kept = _not_taken_back_sql(conn, alias, sid=sid, by_uid=by_uid)
+    absorbed = merged_row_ids_sql(conn, sid) if bounded and by_uid else None
+    kept = (_not_taken_back_sql(conn, alias, sid=sid, by_uid=by_uid) if absorbed is None
+            else _not_taken_back_page_sql(alias, sid=sid, absorbed=absorbed))
     if by_uid:
         same = (f"f.session_id = {alias}.session_id AND f.message_uid IS NOT NULL "
                 f"AND f.message_uid = {alias}.message_uid AND {eligible('f')}")
