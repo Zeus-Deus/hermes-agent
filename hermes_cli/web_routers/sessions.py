@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Annotated, Callable, Optional
+from typing import Annotated, Callable, Literal, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
@@ -1211,23 +1211,34 @@ async def get_session_timeline(
 @manage_router.get("/api/sessions/{session_id}/messages/around")
 async def get_session_messages_around(
     session_id: str, row_id: int = Query(..., ge=1), profile: Optional[str] = None,
-    limit: int = Query(120, ge=1, le=120),
+    limit: int = Query(120, ge=1, le=500),
     tool_preview_chars: _ToolPreviewChars = None, counts: bool = Query(True),
+    side: Optional[Literal["older", "newer"]] = None,
 ):
-    """Bounded display page starting at a timeline prompt; no intervening payloads."""
+    """Bounded display page starting at a timeline prompt, or the rows on one *side* of any displayed row; no
+    intervening payloads."""
+    if side is None and limit > 120:
+        raise HTTPException(status_code=422, detail="A page at a prompt holds at most 120 rows")
     owner = _serving_profile(profile)
 
     def _read(store):
         sid, read_sid = _timeline_session_id(store, session_id, owner)
-        page = store.messages.read_prompt_page(
-            read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars, counts=counts)
+        page = (store.messages.read_prompt_page(
+                    read_sid, row_id, limit=limit, tool_preview_chars=tool_preview_chars, counts=counts)
+                if side is None else store.messages.read_page_beside(
+                    read_sid, row_id, side=side, limit=limit, tool_preview_chars=tool_preview_chars))
         if page is None:
             raise HTTPException(status_code=404, detail="Prompt not found")
+        # Encrypted reasoning is for the provider: no screen shows it, and it is a third of a page's bytes.
         return {"session_id": sid, "profile": owner,
-                "messages": [row.as_wire_row() for row in page.messages],
+                "messages": [{key: value for key, value in row.as_wire_row().items() if key != "codex_reasoning_items"}
+                             for row in page.messages],
                 "pagination": {"row_id": page.row_id, "limit": page.limit, "returned": page.returned,
                                "order": "oldest", "offset": page.offset, "total": page.total,
-                               "has_older": page.has_older, "has_newer": page.has_newer}}
+                               "has_older": page.has_older, "has_newer": page.has_newer,
+                               # The rows read, before display hides any: what the next page on a side continues from.
+                               "first_row_id": page.messages[0].id if page.messages else None,
+                               "last_row_id": page.messages[-1].id if page.messages else None}}
 
     result = await _on_transcript_pool(_with_db, profile, _read, read_only=True)
     result["messages"] = await _on_transcript_pool(

@@ -161,9 +161,11 @@ function clause(category: RunCategory, tools: ToolCallLike[], live: boolean): st
   const copy = CATEGORY_COPY[category]
   const verb = live ? copy.present : copy.past
   const count = tools.reduce((sum, tool) => sum + unitCount(tool), 0)
-  const target = count === 1 && category !== 'interact' ? toolTarget(tools[0]) : ''
+  // A settled command is only counted. Parsing its text anyway costs a long history a second per page.
+  const named = count === 1 && category !== 'interact' && (live || category !== 'run')
+  const target = named ? toolTarget(tools[0]) : ''
 
-  if (target && (live || category !== 'run')) {
+  if (target) {
     return `${verb} ${target}`
   }
 

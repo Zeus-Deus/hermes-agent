@@ -40,8 +40,15 @@ function nestedScrollerTakes(event: WheelEvent, viewport: HTMLElement): boolean 
   return false
 }
 
-/** Newer pages read in a row without a new gesture. A turn can hold thousands of folded rows. */
-const MAX_UNSEEN_PAGES = 8
+/**
+ * How close to an edge asks for more. A history window reads on from a full screen away, so the rows are there when
+ * the reader arrives; the live transcript keeps its narrow edge.
+ */
+const edgeReach = (el: HTMLElement, isHistorical: boolean, edge: number) =>
+  isHistorical ? Math.max(edge, el.clientHeight) : edge
+
+/** Newer reads in a row without a new gesture. A turn can hold thousands of folded rows. */
+const MAX_UNSEEN_PAGES = 3
 
 interface TranscriptEdgePagingOptions {
   scrollRef: RefObject<HTMLElement | null>
@@ -240,10 +247,11 @@ export function useTranscriptEdgePaging({
 
     const height = el.scrollHeight
     const askedAt = askedAtHeightRef.current
-    const tooShort = height - el.clientHeight <= BOTTOM_EDGE_PX
+    const reach = edgeReach(el, true, BOTTOM_EDGE_PX)
+    const tooShort = height - el.clientHeight <= reach
     const showedNothing = askedAt !== null && height - askedAt <= BOTTOM_EDGE_PX
 
-    if ((tooShort || showedNothing) && height - el.scrollTop - el.clientHeight <= BOTTOM_EDGE_PX) {
+    if ((tooShort || showedNothing) && height - el.scrollTop - el.clientHeight <= reach) {
       unseenPagesRef.current += 1
       void growNewerWindow()
     }
@@ -426,6 +434,7 @@ export function useTranscriptEdgePaging({
           action: resolveShowEarlierAction(hiddenCount, olderAvailable),
           isAtBottom: atLiveBottom,
           loadSettled: loadSettledRef.current,
+          reach: edgeReach(el, isHistorical, TOP_EDGE_PX),
           restorePending: restoreFromBottomRef.current != null,
           scrollTop: el.scrollTop,
           wheelDeltaY
@@ -466,6 +475,7 @@ export function useTranscriptEdgePaging({
         shouldAutoShowNewer({
           newerAvailable,
           loadSettled: loadSettledRef.current,
+          reach: edgeReach(el, isHistorical, BOTTOM_EDGE_PX),
           restorePending: restoreFromBottomRef.current != null,
           remaining,
           wheelDeltaY

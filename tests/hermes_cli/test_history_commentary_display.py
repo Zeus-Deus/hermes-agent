@@ -121,6 +121,7 @@ class _WireRow:
 
     def __init__(self, row):
         self._row = row
+        self.id = row.get("id", 1)
 
     def as_wire_row(self):
         return dict(self._row)

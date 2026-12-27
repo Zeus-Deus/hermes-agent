@@ -13,7 +13,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, ContextManager, Iterator, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, ContextManager, Iterator, Literal, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..core.conventions import RowVisibility
 from ..core.errors import PersistenceError
@@ -1382,7 +1382,20 @@ class MessageRepository(Protocol):
         extra_whole_tool_names: frozenset[str] = frozenset(),
         counts: bool = True,
     ) -> Optional[PromptPage]:
-        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt. Without ``counts`` a store may leave ``offset`` and ``total`` None."""
+        """At most ``limit`` display rows starting at the human prompt ``row_id``; ``None`` when that row is not a displayed prompt. Without ``counts``, ``offset`` and ``total`` are None."""
+        ...
+
+    def read_page_beside(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        side: Literal["older", "newer"],
+        limit: int = 500,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
+        """At most ``limit`` display rows directly before (``older``) or after (``newer``) the displayed row ``row_id``, oldest first and without a position; ``None`` when that row is no longer displayed. ``row_id`` answers the row asked about."""
         ...
 
     def read_display_message(

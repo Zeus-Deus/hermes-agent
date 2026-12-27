@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { capabilityScoped, hermesApi, type ProfileScope, sessionReadOwnerPin } from '@/api/client'
+import { hermesApi, type ProfileScope } from '@/api/client'
 import { TOOL_OUTPUT_PREVIEW_CHARS } from '@/api/sessions'
 import {
   cachedTimelineIndex,
@@ -9,26 +9,21 @@ import {
   windowMarks
 } from '@/components/assistant-ui/thread/timeline-index'
 import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
-import type { SessionMessage, SessionMessagesResponse } from '@/types/hermes'
+import type { SessionMessagesResponse } from '@/types/hermes'
 
+import {
+  createEdgeReader,
+  type EdgeWindow,
+  historyRoute,
+  type HistorySide,
+  type HistoryWindowResponse,
+  joinEdgeRows,
+  rawRowId,
+  rowGone
+} from './history-edges'
 import { mergeNewerTranscriptPage, mergeOlderTranscriptPage } from './transcript-backfill'
 
 export const HISTORY_WINDOW_LIMIT = 120
-
-/** Rows per forward read. A tool-heavy turn folds hundreds of rows into one line, so a small page often shows nothing. */
-export const NEWER_PAGE_LIMIT = 500
-
-/** The longest stretch between two prompts that paging up reads whole, so the turn in between is not skipped. */
-const MAX_BRIDGED_ROWS = 2000
-
-/** The around route is intentionally isolated from tail/backfill bookkeeping. */
-export interface HistoryWindowResponse extends SessionMessagesResponse {
-  pagination: NonNullable<SessionMessagesResponse['pagination']> & {
-    has_older: boolean
-    has_newer: boolean
-    row_id?: number
-  }
-}
 
 interface HistoryPage {
   messages: ChatMessage[]
@@ -43,34 +38,17 @@ interface HistoryPage {
    * on it to prove it continues this window (see revealNewer).
    */
   boundaryRowId?: number
-  /** Set while the offset is uncounted; `offset`/`endOffset` then start at 0. */
-  unpositioned?: { rowId: number }
   /** The row the backend says this page starts at. */
   anchorRowId?: number
-  /** The rows as sent. Two reads of a page are compared on these: folding hides a changed answer or tool result. */
-  wire: SessionMessage[]
-}
-
-function historyRoute(storedId: string, scope: ProfileScope) {
-  // Owner connection pin (#125372): an around-read for a session owned by
-  // another registry connection must read THAT host, not the ambient one.
-  return {
-    ...capabilityScoped(scope),
-    ...(typeof scope === 'object' && scope?.connectionId === 'local' ? { connectionId: 'local' } : {}),
-    ...sessionReadOwnerPin(storedId, scope)
-  }
-}
-
-function rawRowId(message: SessionMessage | undefined): number | undefined {
-  return message?.row_id ?? (typeof message?.id === 'number' ? message.id : undefined)
+  /** Where the window continues, from a backend that reads on from any row. Without it pages are placed by offset. */
+  edge?: Pick<EdgeWindow, 'edges' | 'rows'>
 }
 
 export async function fetchHistoryWindow(
   storedId: string,
   rowId: number,
   scope: ProfileScope,
-  signal: AbortSignal,
-  { counts = true } = {}
+  signal: AbortSignal
 ): Promise<HistoryPage> {
   signal.throwIfAborted()
 
@@ -78,7 +56,8 @@ export async function fetchHistoryWindow(
   const query = new URLSearchParams({
     row_id: String(rowId),
     limit: String(HISTORY_WINDOW_LIMIT),
-    ...(counts ? {} : { counts: 'false' }),
+    // The position walks the whole chat. A backend that skips it sends the rows to read on from instead.
+    counts: 'false',
     tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
   })
 
@@ -101,10 +80,9 @@ export async function fetchHistoryWindow(
     throw new Error('History response exceeds the bounded page size.')
   }
 
-  // A page read without counts carries no offset; an older backend ignores the flag and sends one.
-  const positioned = typeof response.pagination.offset === 'number'
   const offset = Math.max(0, Number(response.pagination.offset) || 0)
   const returned = Math.max(response.messages.length, Number(response.pagination.returned) || 0)
+  const { first_row_id: older, last_row_id: newer } = response.pagination
 
   return {
     messages: toChatMessages(response.messages),
@@ -114,8 +92,7 @@ export async function fetchHistoryWindow(
     endOffset: offset + returned,
     boundaryRowId: rawRowId(response.messages.at(-1)),
     anchorRowId: response.pagination.row_id,
-    wire: response.messages,
-    ...(positioned ? {} : { unpositioned: { rowId } })
+    ...(older != null && newer != null ? { edge: { edges: { newer, older }, rows: response.messages } } : {})
   }
 }
 
@@ -142,16 +119,7 @@ async function fetchPageBefore(
   return null
 }
 
-/** The backend's own answer for a prompt that is no longer shown, not any 404 (a missing route, a proxy). */
-const promptGone = (error: unknown) => String(error).includes('Prompt not found')
-
-interface NewerRows {
-  messages: ChatMessage[]
-  headRowId?: number
-  rawReturned: number
-  boundaryRowId?: number
-  hasMore: boolean
-}
+const asEdgeWindow = (page: HistoryPage): EdgeWindow & HistoryPage => ({ ...page, ...page.edge! })
 
 /**
  * Read forward from a window's last display row (`endOffset - 1`), so the
@@ -162,9 +130,14 @@ async function fetchNewerHistoryPage(
   storedId: string,
   endOffset: number,
   scope: ProfileScope,
-  signal: AbortSignal,
-  limit = NEWER_PAGE_LIMIT
-): Promise<NewerRows> {
+  signal: AbortSignal
+): Promise<{
+  messages: ChatMessage[]
+  headRowId?: number
+  rawReturned: number
+  boundaryRowId?: number
+  hasMore: boolean
+}> {
   signal.throwIfAborted()
 
   const route = historyRoute(storedId, scope)
@@ -172,7 +145,7 @@ async function fetchNewerHistoryPage(
   const query = new URLSearchParams({
     order: 'oldest',
     offset: String(endOffset - 1),
-    limit: String(limit),
+    limit: String(HISTORY_WINDOW_LIMIT),
     include_compacted: 'true',
     tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
   })
@@ -189,11 +162,11 @@ async function fetchNewerHistoryPage(
 
   signal.throwIfAborted()
 
-  if (!Array.isArray(response.messages) || response.messages.length > limit) {
+  if (!Array.isArray(response.messages) || response.messages.length > HISTORY_WINDOW_LIMIT) {
     throw new Error('History response exceeds the bounded page size.')
   }
 
-  const pageLimit = Number(response.pagination?.limit) || limit
+  const pageLimit = Number(response.pagination?.limit) || HISTORY_WINDOW_LIMIT
   const newer = response.messages.slice(1)
 
   return {
@@ -203,49 +176,6 @@ async function fetchNewerHistoryPage(
     boundaryRowId: rawRowId(newer.at(-1)),
     hasMore: response.messages.length >= pageLimit
   }
-}
-
-function appendNewerRows(page: HistoryPage, next: NewerRows): HistoryPage {
-  return {
-    ...page,
-    messages: mergeNewerTranscriptPage(page.messages, next.messages),
-    newerAvailable: next.hasMore,
-    endOffset: page.endOffset + next.rawReturned,
-    boundaryRowId: next.boundaryRowId ?? page.boundaryRowId
-  }
-}
-
-/**
- * Extend `older` forward until it touches `current`: a turn longer than one page otherwise leaves a hole, and
- * paging up would skip its answer. A longer hole, a failed read, or rows that do not continue the page leave `older`
- * as it is.
- */
-async function bridgeToWindow(
-  storedId: string,
-  older: HistoryPage,
-  current: HistoryPage,
-  scope: ProfileScope,
-  signal: AbortSignal
-): Promise<HistoryPage> {
-  if (current.offset - older.endOffset > MAX_BRIDGED_ROWS) {
-    return older
-  }
-
-  let page = older
-
-  while (page.endOffset < current.offset) {
-    // One row of overlap proves the read continues the page; it must end where the window starts.
-    const limit = Math.min(NEWER_PAGE_LIMIT, current.offset - page.endOffset + 1)
-    const next = await fetchNewerHistoryPage(storedId, page.endOffset, scope, signal, limit)
-
-    if (page.boundaryRowId === undefined || next.headRowId !== page.boundaryRowId || next.rawReturned === 0) {
-      return older
-    }
-
-    page = appendNewerRows(page, next)
-  }
-
-  return page
 }
 
 function mergeOlderHistoryPages(current: HistoryPage, next: HistoryPage): { contiguous: boolean; page: HistoryPage } {
@@ -365,9 +295,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
   const lifetime = useMemo(() => ({ scopeKey }), [scopeKey])
   const latest = useRef({ lifetime, page: null as HistoryPage | null, storedId, scope, isCurrent })
   const pending = useRef<AbortController | null>(null)
-  // Bumped by everything that replaces the window, so a page waiting for its offset can tell it was left.
-  const navigation = useRef(0)
-  const positioning = useRef<{ painted: HistoryPage; done: Promise<'gone' | void> } | null>(null)
+  const [reader] = useState(createEdgeReader)
   const [selection, setSelection] = useState<{ lifetime: object; page: HistoryPage } | null>(null)
   const page = selection?.lifetime === lifetime ? selection.page : null
 
@@ -384,74 +312,89 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
     setSelection({ lifetime: owner, page: next })
   }, [])
 
-  useEffect(() => cancel, [cancel, lifetime])
+  /** Have the next page on a side ready before the reader gets there. */
+  const readAhead = useCallback(
+    (sides: readonly HistorySide[]) => {
+      const { page, scope, storedId } = latest.current
+
+      for (const side of sides) {
+        if (page?.edge && storedId && (side === 'older' ? page.olderAvailable : page.newerAvailable)) {
+          reader.step(storedId, scope, side, page.edge.edges[side]).catch(() => {})
+        }
+      }
+    },
+    [reader]
+  )
+
+  useEffect(
+    () => () => {
+      cancel()
+      reader.clear()
+    },
+    [cancel, lifetime, reader]
+  )
 
   const returnToLatest = useCallback(() => {
     cancel()
-    navigation.current++
+    reader.clear()
     latest.current = { ...latest.current, page: null }
     setSelection(null)
-  }, [cancel])
+  }, [cancel, reader])
 
-  // Counting the rows above a jump walks the whole chat, so it runs after the page is painted. Paging waits
-  // for it (`settled`): the offset is what proves two pages touch. The read repeats the page, because rows and
-  // offset only belong together when one snapshot answered both: a compaction or rewind in between replaces it.
-  const position = useCallback(
-    (painted: HistoryPage, rowId: number) => {
-      const { storedId, scope, lifetime: owner } = latest.current
+  /**
+   * Grow the window by the rows beside its edge. The edge row itself proves the rows continue the window, so the two
+   * sides grow independently, and a window replaced meanwhile simply has another edge. `far`: the turn above is too
+   * long to read whole.
+   */
+  const growEdge = useCallback(
+    async (side: HistorySide, beforeCommit?: () => void): Promise<'far' | boolean> => {
+      const { lifetime: owner, page: current, scope, storedId } = latest.current
+      const from = current?.edge?.edges[side]
 
-      const done = (async () => {
-        const counted = await fetchHistoryWindow(storedId!, rowId, scope, new AbortController().signal)
+      const target = () => {
+        const { isCurrent, lifetime, page } = latest.current
 
-        if (counted.unpositioned) {
-          throw new Error('History response carries no position.')
-        }
-
-        if (latest.current.lifetime === owner && latest.current.page === painted) {
-          const same = JSON.stringify(painted.wire) === JSON.stringify(counted.wire)
-          show(owner, same ? { ...counted, messages: painted.messages } : counted)
-        }
-      })().catch((error: unknown) => {
-        // The painted page stays readable; the next attempt to page reads the position again.
-        if (positioning.current?.painted === painted) {
-          positioning.current = null
-        }
-
-        return promptGone(error) ? ('gone' as const) : undefined
-      })
-
-      positioning.current = { painted, done }
-
-      return done
-    },
-    [show]
-  )
-
-  /** Whether the window can be paged: its offset is known and no other navigation took over while waiting. */
-  const settled = useCallback(async () => {
-    const started = navigation.current
-    const painted = latest.current.page
-
-    if (painted?.unpositioned) {
-      const waiting = positioning.current
-
-      const outcome = await (waiting?.painted === painted
-        ? waiting.done
-        : position(painted, painted.unpositioned.rowId))
-
-      // The prompt was taken back while its page was on screen: nothing here can be continued, the live chat can.
-      if (outcome === 'gone' && navigation.current === started) {
-        returnToLatest()
+        return lifetime === owner && isCurrent() && page?.edge?.edges[side] === from ? page : null
       }
-    }
 
-    return navigation.current === started && !latest.current.page?.unpositioned
-  }, [position, returnToLatest])
+      if (from === undefined || !storedId || !target()) {
+        return false
+      }
+
+      try {
+        const next = await reader.step(storedId, scope, side, from)
+        const page = target()
+
+        if (!page || !next) {
+          return page ? 'far' : false
+        }
+
+        const { edges, rows, ...grown } = joinEdgeRows(asEdgeWindow(page), side, next)
+
+        if (next.rows.length) {
+          beforeCommit?.()
+        }
+
+        show(owner, { ...grown, edge: { edges, rows } })
+        readAhead([side])
+
+        return next.rows.length > 0
+      } catch (error) {
+        // The row was taken back while on screen: nothing continues from it, the live chat does. Any other failure
+        // leaves the window as it is, and the next request tries again.
+        if (rowGone(error) && target()) {
+          returnToLatest()
+        }
+
+        return false
+      }
+    },
+    [readAhead, reader, returnToLatest, show]
+  )
 
   const revealRow = useCallback(
     async (rowId: number, signal: AbortSignal): Promise<string | null> => {
       cancel()
-      navigation.current++
 
       if (signal.aborted || !Number.isSafeInteger(rowId) || rowId <= 0) {
         return null
@@ -476,7 +419,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
 
       try {
         const next = await Promise.race([
-          fetchHistoryWindow(captured.storedId, rowId, captured.scope, controller.signal, { counts: false }),
+          fetchHistoryWindow(captured.storedId, rowId, captured.scope, controller.signal),
           aborted
         ])
 
@@ -497,10 +440,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         }
 
         show(captured.lifetime, next)
-
-        if (next.unpositioned) {
-          void position(next, rowId)
-        }
+        readAhead(['newer', 'older'])
 
         return target.id
       } catch {
@@ -516,7 +456,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         }
       }
     },
-    [cancel, position, show]
+    [cancel, readAhead, show]
   )
 
   /**
@@ -525,12 +465,8 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
    * transcript's entry point and the rail page one range. `beforePrepend` is
    * spent in the same commit as the prepend, exactly like a live-page grow.
    */
-  const revealOlder = useCallback(
+  const revealPromptBefore = useCallback(
     async (beforePrepend?: () => void): Promise<boolean> => {
-      if (!(await settled())) {
-        return false
-      }
-
       const captured = latest.current
       const current = captured.page
 
@@ -572,11 +508,8 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
           return false
         }
 
-        const bridged = await bridgeToWindow(captured.storedId, next, current, captured.scope, controller.signal).catch(
-          () => next
-        )
-
-        const merged = mergeOlderHistoryPages(current, bridged)
+        // Without offsets nothing says the two pages touch, and they do not: the turn between them was too long.
+        const merged = current.edge ? { contiguous: false, page: next } : mergeOlderHistoryPages(current, next)
 
         // A window replaced while this one was in flight owns the display page.
         if (
@@ -592,7 +525,8 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
           beforePrepend?.()
         }
 
-        setSelection({ lifetime: captured.lifetime, page: merged.page })
+        show(captured.lifetime, merged.page)
+        readAhead(['newer', 'older'])
 
         return true
       } catch {
@@ -606,7 +540,18 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         }
       }
     },
-    [cancel, settled]
+    [cancel, readAhead, show]
+  )
+
+  /** Grow upward from the window's own rows; only where that cannot be done, by the prompt before it. */
+  const revealOlder = useCallback(
+    async (beforePrepend?: () => void): Promise<boolean> => {
+      const { page } = latest.current
+      const grew = page?.edge && page.olderAvailable ? await growEdge('older', beforePrepend) : 'far'
+
+      return grew === 'far' ? revealPromptBefore(beforePrepend) : grew
+    },
+    [growEdge, revealPromptBefore]
   )
 
   /**
@@ -616,15 +561,15 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
    * hard stop.
    */
   const revealNewer = useCallback(async (): Promise<boolean> => {
-    if (!(await settled())) {
-      return false
-    }
-
     const captured = latest.current
     const current = captured.page
 
     if (!current?.newerAvailable || !captured.storedId || !captured.isCurrent()) {
       return false
+    }
+
+    if (current.edge) {
+      return (await growEdge('newer')) === true
     }
 
     cancel()
@@ -668,10 +613,20 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         return false
       }
 
-      const grown = appendNewerRows(current, next)
-      setSelection({ lifetime: captured.lifetime, page: grown })
+      const merged = mergeNewerTranscriptPage(current.messages, next.messages)
 
-      return grown.messages !== current.messages
+      setSelection({
+        lifetime: captured.lifetime,
+        page: {
+          ...current,
+          messages: merged,
+          newerAvailable: next.hasMore,
+          endOffset: current.endOffset + next.rawReturned,
+          boundaryRowId: next.boundaryRowId ?? current.boundaryRowId
+        }
+      })
+
+      return merged !== current.messages
     } catch {
       return false
     } finally {
@@ -679,7 +634,7 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         pending.current = null
       }
     }
-  }, [cancel, settled])
+  }, [cancel, growEdge])
 
   return { page, revealRow, returnToLatest, revealOlder, revealNewer }
 }

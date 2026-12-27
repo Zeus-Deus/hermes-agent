@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Iterator, Optional, Sequence
+from typing import Any, Iterator, Literal, Optional, Sequence
 
 from dataclasses import replace
 
@@ -375,6 +375,7 @@ class MessageReadsMixin(MessageBase):
         limit: int = 120,
         tool_preview_chars: Optional[int] = None,
         extra_whole_tool_names: frozenset[str] = frozenset(),
+        counts: bool = True,
     ) -> Optional[PromptPage]:
         scope = self._backend.scope
         anchor = self._row_in_session(scope, session_id, row_id)
@@ -388,16 +389,42 @@ class MessageReadsMixin(MessageBase):
             return None
         offset = sum(1 for slot, _pair in slots if slot < start)
         page = [pair for slot, pair in slots if slot >= start][:limit]
+        return PromptPage(messages=self._page_rows(page, slots, tool_preview_chars, extra_whole_tool_names),
+                          row_id=row_id, limit=limit, returned=len(page),
+                          offset=offset if counts else None, total=len(slots) if counts else None,
+                          has_older=offset > 0, has_newer=offset + len(page) < len(slots))
+
+    @staticmethod
+    def _page_rows(page, slots, tool_preview_chars, extra_whole_tool_names):
         rows = tuple(row.as_transcript_row(sid) for sid, row in page)
-        if tool_preview_chars is not None:
-            rows = _apply_preview_to_transcript_rows(
-                rows,
-                context_rows=tuple(row.as_transcript_row(sid) for _slot, (sid, row) in slots),
-                limit=tool_preview_chars,
-                extra_whole_tool_names=extra_whole_tool_names,
-            )
-        return PromptPage(messages=rows, row_id=row_id, limit=limit, returned=len(rows),
-                          offset=offset, total=len(slots), has_older=offset > 0, has_newer=offset + len(page) < len(slots))
+        if tool_preview_chars is None:
+            return rows
+        return _apply_preview_to_transcript_rows(
+            rows,
+            context_rows=tuple(row.as_transcript_row(sid) for _slot, (sid, row) in slots),
+            limit=tool_preview_chars,
+            extra_whole_tool_names=extra_whole_tool_names,
+        )
+
+    def read_page_beside(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        side: Literal["older", "newer"],
+        limit: int = 500,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
+        slots = display_slots(self._pairs(self._backend.scope, [str(session_id)]))
+        at = next((i for i, (_slot, (_sid, row)) in enumerate(slots) if row.id == int(row_id)), None)
+        if at is None:
+            return None
+        start, stop = (max(0, at - limit), at) if side == "older" else (at + 1, at + 1 + limit)
+        page = [pair for _slot, pair in slots[start:stop]]
+        return PromptPage(messages=self._page_rows(page, slots, tool_preview_chars, extra_whole_tool_names),
+                          row_id=row_id, limit=limit, returned=len(page), offset=None, total=None,
+                          has_older=start > 0, has_newer=start + len(page) < len(slots))
 
     def read_display_message(
         self,

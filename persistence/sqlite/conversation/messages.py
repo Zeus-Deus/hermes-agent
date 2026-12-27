@@ -184,6 +184,13 @@ def _pruned_original(change: PrunedRowChange) -> dict[str, Any]:
     return {**before, **_held_dict(change.original)}
 
 
+def _prompt_page(result: Mapping[str, Any]) -> PromptPage:
+    page = result["pagination"]
+    return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
+                      limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
+                      has_older=page["has_older"], has_newer=page["has_newer"])
+
+
 def _transcript_row(row: Mapping[str, Any]) -> TranscriptRow:
     """A stored row dict (``_row_to_message_dict``) as its record."""
     return TranscriptRow(
@@ -733,12 +740,24 @@ class SQLiteMessageRepository:
             result = timeline.get_session_messages_around(
                 holder, session_id, row_id, limit=limit,
                 tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names, counts=counts)
-        if result is None:
-            return None
-        page = result["pagination"]
-        return PromptPage(messages=tuple(_transcript_row(r) for r in result["messages"]), row_id=MessageId(page["row_id"]),
-                          limit=page["limit"], returned=page["returned"], offset=page["offset"], total=page["total"],
-                          has_older=page["has_older"], has_newer=page["has_newer"])
+        return None if result is None else _prompt_page(result)
+
+    def read_page_beside(
+        self,
+        session_id: SessionId,
+        row_id: MessageId,
+        *,
+        side: Literal["older", "newer"],
+        limit: int = 500,
+        tool_preview_chars: Optional[int] = None,
+        extra_whole_tool_names: frozenset[str] = frozenset(),
+    ) -> Optional[PromptPage]:
+        holder = self._store.holder()
+        with _refusals(holder, session_id):
+            result = timeline.get_session_messages_beside(
+                holder, session_id, row_id, side=side, limit=limit,
+                tool_preview_chars=tool_preview_chars, extra_whole_tool_names=extra_whole_tool_names)
+        return None if result is None else _prompt_page(result)
 
     def read_display_message(
         self,

@@ -257,6 +257,22 @@ def test_read_prompt_page_starts_at_a_displayed_prompt(backend, scope_a):
     assert repo.read_prompt_page(OTHER, ids[0]) is None
 
 
+def test_read_page_beside_continues_from_any_displayed_row(backend, scope_a):
+    ids = dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    older = repo.read_page_beside(S, ids[3], side="older", limit=2)
+    assert [r.id for r in older.messages] == ids[1:3]
+    assert (older.row_id, older.returned, older.offset, older.total, older.has_older, older.has_newer) == (ids[3], 2, None, None, True, True)
+    newer = repo.read_page_beside(S, ids[3], side="newer")
+    assert [r.id for r in newer.messages] == ids[4:]
+    assert (newer.has_older, newer.has_newer) == (True, False)
+    past_the_end = repo.read_page_beside(S, ids[5], side="newer")
+    assert (past_the_end.messages, past_the_end.has_newer) == ((), False)
+    rewind_from(repo, S, ids[4])
+    assert repo.read_page_beside(S, ids[4], side="older") is None  # a rewound row is not displayed
+    assert repo.read_page_beside(OTHER, ids[0], side="newer") is None
+
+
 def test_resolve_active_row_id_follows_a_compaction_clone(backend, scope_a):
     ids = dialogue(backend, scope_a)
     repo = backend.open(scope_a).messages

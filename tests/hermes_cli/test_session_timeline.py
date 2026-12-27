@@ -536,3 +536,58 @@ def test_jump_follows_a_prompt_compaction_stored_again_but_not_a_rewound_one(tim
     _write_sql(db, "UPDATE messages SET message_uid = (SELECT message_uid FROM messages WHERE id = ?) WHERE id = ?", (held, copy))
     rows, position = _around(client, held)
     assert (rows, position["offset"], position["row_id"]) == ([copy], 1, copy)
+
+
+def _beside(client, session_id, row_id, side, limit):
+    response = client.get(f"/api/sessions/{session_id}/messages/around", params={"row_id": row_id, "side": side, "limit": limit})
+    assert response.status_code == 200
+    body = response.json()
+    return [row["id"] for row in body["messages"]], body["pagination"]["has_" + side]
+
+
+def _walk(client, session_id, start, side, limit):
+    """Every row on one side of *start*, page by page, each continuing from the last page's outermost row."""
+    found, more = [], True
+    while more:
+        rows, more = _beside(client, session_id, start, side, limit)
+        assert rows or not more
+        found = [*rows, *found] if side == "older" else [*found, *rows]
+        start = (rows[0] if side == "older" else rows[-1]) if rows else start
+    return found
+
+
+def test_pages_beside_a_row_cover_the_chat_without_gaps_or_repeats(timeline_store):
+    db, client, _ = timeline_store
+    _append_batch(db, "timeline-root", [
+        {"role": role, "content": f"{role} {i}"} for i in range(6) for role in ("user", "assistant")])
+    ids = [row["id"] for row in transcript_rows(db, "timeline-root")]
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 1 WHERE id < ?", (ids[6],))
+    _write_sql(db, "UPDATE messages SET active = 0, compacted = 0 WHERE id = ?", (ids[3],))  # rewound
+    shown = [row_id for row_id in ids if row_id != ids[3]]
+    for at, row_id in enumerate(shown):
+        for limit in (1, 4):
+            assert _walk(client, "timeline-root", row_id, "older", limit) == shown[:at]
+            assert _walk(client, "timeline-root", row_id, "newer", limit) == shown[at + 1:]
+
+
+def test_pages_beside_a_row_cross_a_rotated_lineage(timeline_store):
+    db, client, _ = timeline_store
+    _append_batch(db, "timeline-root", _turn("A", 1) + _turn("B", 3))
+    _rotate(db, "timeline-root", "timeline-tip", _turn("C", 5))
+    shown = client.get("/api/sessions/timeline-tip/messages", params={"include_compacted": True, "order": "oldest", "limit": 100})
+    ids = [row["id"] for row in shown.json()["messages"]]
+    assert len(ids) >= 6
+    for at, row_id in enumerate(ids):
+        assert _walk(client, "timeline-tip", row_id, "older", 2) == ids[:at]
+        assert _walk(client, "timeline-tip", row_id, "newer", 2) == ids[at + 1:]
+
+
+def test_history_pages_leave_out_encrypted_reasoning(timeline_store):
+    db, client, _ = timeline_store
+    _append_batch(db, "timeline-root", [{"role": "user", "content": "go"}, {
+        "role": "assistant", "content": "done", "codex_reasoning_items": [{"type": "reasoning", "encrypted_content": "x"}]}])
+    first = transcript_rows(db, "timeline-root")[0]["id"]
+    for params in ({}, {"side": "newer"}):
+        body = client.get("/api/sessions/timeline-root/messages/around", params={"row_id": first, **params}).json()
+        assert body["messages"][-1]["content"] == "done"
+        assert all("codex_reasoning_items" not in row for row in body["messages"])

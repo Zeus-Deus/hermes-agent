@@ -1332,8 +1332,8 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     filters = f"{DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('messages')}{uid_admit_sql(conn, 'messages', bounded=bounded)}{keyset} AND {slot} = id"
     source = "SELECT display_order, id AS position FROM messages INDEXED BY {} WHERE session_id = ?1 AND (active = 1 OR compacted = 1)"
     candidates = source.format("idx_messages_session_id") + filters
-    if after is not None and latest:
-        # Seek ordinary slots and include anchors whose forward link crosses the cursor.
+    if after is not None and latest and not bounded:
+        # Seek ordinary slots and include anchors whose forward link crosses the cursor (*bounded* walks back by id).
         candidates = (source.format("idx_messages_display_page") + " AND display_order < ?2" + filters + " UNION ALL "
                       + source.format("idx_messages_session_id") + " AND display_order >= ?2" + filters)
     rows = conn.execute(

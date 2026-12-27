@@ -342,45 +342,14 @@ describe('paging earlier from an open history window', () => {
     ])
   })
 
-  it('reads the rest of a turn longer than the page limit so paging up does not skip it', async () => {
-    const api = vi
-      .spyOn(window.hermesDesktop, 'api')
-      // 300 display rows precede the anchor; the previous prompt's page (offset 40, 120 rows) ends 140 short of it.
+  it('shows the older page on its own when a turn longer than the page limit separates it from the anchor', async () => {
+    vi.spyOn(window.hermesDesktop, 'api')
+      // 300 display rows precede the anchor; the previous prompt's forward
+      // page (offset 40, 120 rows) ends 140 rows short of it.
       .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 300 } })
       .mockResolvedValueOnce(index([3700, 4000]))
       .mockResolvedValueOnce(page(3700))
-      .mockResolvedValueOnce({
-        ...page(3819),
-        messages: Array.from({ length: 141 }, (_, at) => ({
-          id: 3819 + at,
-          role: 'user' as const,
-          content: `prompt ${3819 + at}`,
-          timestamp: 3819 + at
-        }))
-      })
-    const mounted = mount('stored-bridge')
-    await act(async () => void (await mounted.window.revealRow(4000, new AbortController().signal)))
-    const beforePrepend = vi.fn()
-    await act(async () => expect(await mounted.window.expandWindow(beforePrepend)).toBe(true))
-
-    expect(api.mock.calls[3][0].path).toContain('offset=159&limit=141')
-    expect(beforePrepend).toHaveBeenCalledOnce()
-    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual([
-      ...Array.from({ length: 260 }, (_, at) => 3700 + at),
-      ...Array.from({ length: 120 }, (_, at) => 4000 + at)
-    ])
-  })
-
-  it.each([
-    ['is too long to read whole', 3000],
-    ['cannot be read', 300]
-  ])('shows the older page on its own when the turn before the anchor %s', async (_case, offset) => {
-    vi.spyOn(window.hermesDesktop, 'api')
-      .mockRejectedValue(new Error('offline'))
-      .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset } })
-      .mockResolvedValueOnce(index([3700, 4000]))
-      .mockResolvedValueOnce(page(3700))
-    const mounted = mount(`stored-gap-${offset}`)
+    const mounted = mount('stored-gap')
 
     await act(async () => {
       await mounted.window.revealRow(4000, new AbortController().signal)
@@ -781,195 +750,107 @@ function routeLineage(storedId: string, turns: [number, number][], options: Line
   })
 }
 
-describe('paging a window painted before its position is known', () => {
-  /** What a current backend answers without counts: the page, and no position. */
-  const uncounted = (rowId: number) => ({
-    ...page(rowId),
-    pagination: { ...page(rowId).pagination, offset: null, total: null }
-  })
+describe('a history window that continues from its own rows', () => {
+  const ids = (from: number, count: number) => Array.from({ length: count }, (_, index) => from + index)
 
-  /** Holds every read open, so a test decides which one answers when. */
-  function deferred() {
-    const reads: { path: string; resolve: (value: unknown) => void; reject: (error: Error) => void }[] = []
-    vi.spyOn(window.hermesDesktop, 'api').mockImplementation(
-      request => new Promise((resolve, reject) => reads.push({ path: request.path, resolve, reject }))
-    )
+  /** A chat of prompts 1..2000 behind a backend that reads on from any row. */
+  const serve = (gone?: () => boolean) =>
+    vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async request => {
+      const query = new URLSearchParams(request.path.split('?')[1])
+      const row = Number(query.get('row_id'))
+      const side = query.get('side')
 
-    const answer = async (at: number, value: unknown) =>
-      act(async () => {
-        await vi.waitFor(() => expect(reads.length).toBeGreaterThan(at))
-        value instanceof Error ? reads[at].reject(value) : reads[at].resolve(value)
-        await Promise.resolve()
-      })
+      if (side && gone?.()) {
+        throw new Error('404: {"detail":"Prompt not found"}')
+      }
 
-    return { reads, answer }
-  }
+      const shown =
+        side === 'older'
+          ? ids(Math.max(1, row - 500), Math.min(500, row - 1))
+          : ids(side ? row + 1 : row, Math.min(side ? 500 : 120, 2000 - row + (side ? 0 : 1)))
 
-  async function jump(
-    mounted: ReturnType<typeof mount>,
-    answer: ReturnType<typeof deferred>['answer'],
-    rowId: number,
-    at = 0
-  ) {
-    let shown!: Promise<string | null>
-    act(() => {
-      shown = mounted.window.revealRow(rowId, new AbortController().signal)
-    })
-    await answer(at, uncounted(rowId))
-    expect(await shown).not.toBeNull()
-  }
-
-  it('shows the page at once and pages from the position that arrives after it', async () => {
-    const { reads, answer } = deferred()
-    const mounted = mount()
-    await jump(mounted, answer, 4000)
-
-    expect(reads[0].path).toContain('counts=false')
-    expect(mounted.window.currentMessages?.[0].rowId).toBe(4000)
-    const painted = mounted.window.currentMessages
-
-    let grew!: void | Promise<boolean>
-    act(() => {
-      grew = mounted.window.expandNewerWindow()
-    })
-    await answer(1, page(4000))
-    // Same rows: knowing the position must not repaint the page under the reader.
-    expect(mounted.window.currentMessages).toBe(painted)
-    await vi.waitFor(() => expect(reads).toHaveLength(3))
-    expect(reads[2].path).toContain('offset=159')
-    await answer(2, { ...page(4119), pagination: { ...page(4119).pagination, offset: 159 } })
-    await act(async () => expect(await grew).toBe(true))
-    expect(mounted.window.currentMessages).toHaveLength(239)
-  })
-
-  it('lets a newer jump win over paging that was waiting for the old position', async () => {
-    const { reads, answer } = deferred()
-    const mounted = mount()
-    await jump(mounted, answer, 4000)
-
-    let grew!: void | Promise<boolean>
-    let next!: Promise<string | null>
-    act(() => {
-      grew = mounted.window.expandNewerWindow()
-      next = mounted.window.revealRow(800, new AbortController().signal)
-    })
-    await answer(1, page(4000))
-    await act(async () => expect(await grew).toBe(false))
-    await answer(2, uncounted(800))
-    await act(async () => expect(await next).not.toBeNull())
-    expect(mounted.window.currentMessages?.[0].rowId).toBe(800)
-    expect(reads.filter(read => read.path.includes('/messages?'))).toHaveLength(0)
-  })
-
-  it('reads the position again after it failed once', async () => {
-    const { reads, answer } = deferred()
-    const mounted = mount()
-    await jump(mounted, answer, 4000)
-    await answer(1, new Error('offline'))
-    expect(mounted.window.currentMessages?.[0].rowId).toBe(4000)
-
-    act(() => {
-      void mounted.window.expandNewerWindow()
-    })
-    await answer(2, page(4000))
-    await vi.waitFor(() => expect(reads).toHaveLength(4))
-    expect(reads[3].path).toContain('offset=159')
-  })
-
-  it('replaces the page when the chat was rewritten before its position was read', async () => {
-    const { answer } = deferred()
-    const mounted = mount()
-    await jump(mounted, answer, 4000)
-
-    const rewritten = page(4000)
-    rewritten.messages.splice(5, 1)
-    await answer(1, { ...rewritten, pagination: { ...rewritten.pagination, returned: 119 } })
-
-    const rows = mounted.window.currentMessages?.map(row => row.rowId)
-    expect(rows).toHaveLength(119)
-    expect(rows).not.toContain(4005)
-  })
-
-  it('shows a tool result that changed under the same rows', async () => {
-    const { answer } = deferred()
-    const mounted = mount()
-
-    const turn = (output: string) => ({
-      ...uncounted(4000),
-      messages: [
-        { id: 4000, role: 'user' as const, content: 'go', timestamp: 1 },
-        {
-          id: 4001,
-          role: 'assistant' as const,
-          content: '',
-          timestamp: 2,
-          tool_calls: [{ id: 'call', type: 'function', function: { name: 'terminal', arguments: '{}' } }]
-        },
-        { id: 4002, role: 'tool' as const, content: output, tool_call_id: 'call', tool_name: 'terminal', timestamp: 3 }
-      ]
+      return {
+        session_id: 'stored',
+        messages: shown.map(id => ({ id, role: 'user' as const, content: `prompt ${id}`, timestamp: id })),
+        pagination: {
+          first_row_id: shown[0] ?? null,
+          has_newer: (shown.at(-1) ?? row) < 2000,
+          has_older: (shown[0] ?? row) > 1,
+          last_row_id: shown.at(-1) ?? null,
+          limit: side ? 500 : 120,
+          offset: null,
+          order: 'oldest',
+          returned: shown.length,
+          row_id: row,
+          total: null
+        }
+      }
     })
 
-    let shown!: Promise<string | null>
-    act(() => {
-      shown = mounted.window.revealRow(4000, new AbortController().signal)
-    })
-    await answer(0, turn('before'))
-    await shown
-    await answer(1, { ...turn('after'), pagination: { ...page(4000).pagination, returned: 3 } })
+  it('has both neighbours ready after a jump and grows either way without asking for a position', async () => {
+    const api = serve()
+    const mounted = mount('stored-edges')
+    await act(async () => void (await mounted.window.revealRow(1000, new AbortController().signal)))
 
-    expect(JSON.stringify(mounted.window.currentMessages)).toContain('after')
-    expect(JSON.stringify(mounted.window.currentMessages)).not.toContain('before')
+    const asked = () => api.mock.calls.map(([request]) => request.path)
+    expect(asked()).toHaveLength(3)
+    expect(asked().filter(path => path.includes('side=newer') || path.includes('side=older'))).toHaveLength(2)
+
+    const beforePrepend = vi.fn()
+    await act(async () => {
+      const both = [mounted.window.expandNewerWindow(), mounted.window.expandWindow(beforePrepend)]
+      expect(await Promise.all(both)).toEqual([true, true])
+    })
+    expect(beforePrepend).toHaveBeenCalledOnce()
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual(ids(500, 1120))
+    expect(asked().every(path => path.includes('/messages/around?'))).toBe(true)
+    expect(asked().some(path => path.includes('counts=true'))).toBe(false)
   })
 
-  it('lands on a prompt that compaction stored again under a new row id', async () => {
-    const { answer } = deferred()
-    const mounted = mount()
+  it('opens the previous prompt on its own page when the turn between is too long to read whole', async () => {
+    vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async request => {
+      const query = new URLSearchParams(request.path.split('?')[1])
+      const row = Number(query.get('row_id'))
 
-    let shown!: Promise<string | null>
-    act(() => {
-      shown = mounted.window.revealRow(20, new AbortController().signal)
+      if (request.path.includes('/timeline?')) {
+        return {
+          entries: [1000, 9000].map(row_id => ({ row_id, preview: `prompt ${row_id}` })),
+          pagination: { has_more: false, next_cursor: null }
+        }
+      }
+
+      const side = query.get('side')
+      const shown = side === 'older' ? ids(row - 500, 500) : ids(side ? row + 1 : row, side ? 500 : 120)
+
+      return {
+        session_id: 'stored',
+        messages: shown.map(id => ({
+          id,
+          role: id === 1000 || id === 9000 ? ('user' as const) : ('assistant' as const),
+          content: `row ${id}`,
+          timestamp: id
+        })),
+        pagination: { first_row_id: shown[0], has_newer: true, has_older: true, last_row_id: shown.at(-1), row_id: row }
+      }
     })
-    await answer(0, { ...uncounted(4000), pagination: { ...uncounted(4000).pagination, row_id: 4000 } })
-    const landed = await shown
-    expect(landed).toBe(mounted.window.currentMessages?.[0].id)
-    expect(mounted.window.currentMessages?.[0].rowId).toBe(4000)
+
+    const mounted = mount('stored-far')
+    await act(async () => void (await mounted.window.revealRow(9000, new AbortController().signal)))
+    const beforePrepend = vi.fn()
+    await act(async () => expect(await mounted.window.expandWindow(beforePrepend)).toBe(true))
+    expect(mounted.window.currentMessages?.[0].rowId).toBe(1000)
+    expect(mounted.window.currentMessages?.some(message => message.rowId === 9000)).toBe(false)
+    expect(beforePrepend).not.toHaveBeenCalled()
   })
 
-  it('steps over the old mark of a prompt that compaction stored again when paging up', async () => {
-    const around = (rowId: number) => {
-      const shown = rowId === 3950 ? 4000 : rowId
-
-      return { ...page(shown), pagination: { ...page(shown).pagination, row_id: shown, offset: shown - 3000 } }
-    }
-
-    vi.spyOn(window.hermesDesktop, 'api').mockImplementation(async request =>
-      request.path.includes('/timeline?')
-        ? {
-            entries: [3900, 3950, 4000].map(row_id => ({ row_id, preview: `prompt ${row_id}` })),
-            pagination: { has_more: false, next_cursor: null }
-          }
-        : around(Number(new URLSearchParams(request.path.split('?')[1]).get('row_id')))
-    )
-
-    const mounted = mount('stored-again')
-    await act(async () => void (await mounted.window.revealRow(4000, new AbortController().signal)))
-    await act(async () => expect(await mounted.window.expandWindow()).toBe(true))
-    expect(mounted.window.currentMessages?.[0].rowId).toBe(3900)
-  })
-
-  it('returns to the live chat when paging from a prompt that was taken back', async () => {
-    const { answer } = deferred()
-    const mounted = mount()
-    await jump(mounted, answer, 4000)
-    await answer(1, new Error('404: {"detail":"Prompt not found"}'))
-    expect(mounted.window.currentMessages?.[0].rowId).toBe(4000)
-
-    let grew!: void | Promise<boolean>
-    act(() => {
-      grew = mounted.window.expandNewerWindow()
-    })
-    await answer(2, new Error('404: {"detail":"Prompt not found"}'))
-    await act(async () => expect(await grew).toBe(false))
+  it('returns to the live chat when the row it continues from was taken back', async () => {
+    let gone = false
+    serve(() => gone)
+    const mounted = mount('stored-gone')
+    gone = true
+    await act(async () => void (await mounted.window.revealRow(1000, new AbortController().signal)))
+    expect(mounted.window.isHistorical).toBe(true)
+    await act(async () => expect(await mounted.window.expandNewerWindow()).toBe(false))
     expect(mounted.window.isHistorical).toBe(false)
   })
 })

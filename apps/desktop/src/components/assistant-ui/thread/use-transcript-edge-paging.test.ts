@@ -115,8 +115,8 @@ describe('useTranscriptEdgePaging', () => {
   })
 
   it.each([
-    ['until the window scrolls', 3, true, 3],
-    ['no further than its cap', Infinity, true, 8],
+    ['until the window scrolls', 2, true, 2],
+    ['no further than its cap', Infinity, true, 3],
     ['only once when the read fails', Infinity, false, 1]
   ])('reads on after a jump whose rows fold into nothing new, %s', async (_case, pagesUntilTall, applied, reads) => {
     const el = document.createElement('div')

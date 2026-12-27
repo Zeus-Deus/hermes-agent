@@ -74,6 +74,8 @@ export interface ShouldAutoShowEarlierInput {
   action: 'dom' | 'window' | null
   isAtBottom: boolean
   loadSettled: boolean
+  /** How close to the edge counts, when wider than the default. */
+  reach?: number
   restorePending: boolean
   scrollTop: number
   /** Present only for `wheel` events; omitted for `scroll`. */
@@ -91,11 +93,12 @@ export function shouldAutoShowEarlier({
   action,
   isAtBottom,
   loadSettled,
+  reach = TOP_EDGE_PX,
   restorePending,
   scrollTop,
   wheelDeltaY
 }: ShouldAutoShowEarlierInput): boolean {
-  if (action == null || !loadSettled || restorePending || isAtBottom || scrollTop > TOP_EDGE_PX) {
+  if (action == null || !loadSettled || restorePending || isAtBottom || scrollTop > reach) {
     return false
   }
 
@@ -109,6 +112,8 @@ export const BOTTOM_EDGE_PX = 48
 export interface ShouldAutoShowNewerInput {
   newerAvailable: boolean
   loadSettled: boolean
+  /** How close to the edge counts, when wider than the default. */
+  reach?: number
   restorePending: boolean
   remaining: number
   /** Present only for `wheel` events; omitted for `scroll`. */
@@ -122,11 +127,12 @@ export interface ShouldAutoShowNewerInput {
 export function shouldAutoShowNewer({
   newerAvailable,
   loadSettled,
+  reach = BOTTOM_EDGE_PX,
   restorePending,
   remaining,
   wheelDeltaY
 }: ShouldAutoShowNewerInput): boolean {
-  if (!newerAvailable || !loadSettled || restorePending || remaining > BOTTOM_EDGE_PX) {
+  if (!newerAvailable || !loadSettled || restorePending || remaining > reach) {
     return false
   }
 
