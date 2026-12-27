@@ -539,15 +539,19 @@ function SecondaryTitlebarStrip() {
 
 function TranscriptEdgeButton({
   label,
+  loading = false,
   marginClass,
   onClick,
   visible
 }: {
   label: string
+  loading?: boolean
   marginClass: string
   onClick: () => void
   visible: boolean
 }) {
+  const { t } = useI18n()
+
   if (!visible) {
     return null
   }
@@ -561,7 +565,7 @@ function TranscriptEdgeButton({
       onClick={onClick}
       type="button"
     >
-      {label}
+      {loading ? t.common.loading : label}
     </button>
   )
 }
@@ -1764,7 +1768,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     }
   }, [anchorBeforePrepend, growBudget, growWindow, hiddenCount, olderAvailable, paneBudget, setRenderBudget])
 
-  const { showNewer } = useTranscriptEdgePaging({
+  const newerButton = useTranscriptEdgePaging({
     scrollRef,
     sessionKey,
     paneVisible,
@@ -1970,9 +1974,9 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
             <TranscriptRows ledger={rowKeyLedger} onFoldToggle={onFoldToggle}>{rows}</TranscriptRows>
           )}
           <TranscriptEdgeButton
+            {...newerButton}
             label={t.assistant.thread.showNewer}
             marginClass="mt-(--conversation-turn-gap)"
-            onClick={showNewer}
             visible={!renderEmpty && isHistorical && newerAvailable}
           />
           <PendingApprovalStack />

@@ -342,14 +342,45 @@ describe('paging earlier from an open history window', () => {
     ])
   })
 
-  it('shows the older page on its own when a turn longer than the page limit separates it from the anchor', async () => {
-    vi.spyOn(window.hermesDesktop, 'api')
-      // 300 display rows precede the anchor; the previous prompt's forward
-      // page (offset 40, 120 rows) ends 140 rows short of it.
+  it('reads the rest of a turn longer than the page limit so paging up does not skip it', async () => {
+    const api = vi
+      .spyOn(window.hermesDesktop, 'api')
+      // 300 display rows precede the anchor; the previous prompt's page (offset 40, 120 rows) ends 140 short of it.
       .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset: 300 } })
       .mockResolvedValueOnce(index([3700, 4000]))
       .mockResolvedValueOnce(page(3700))
-    const mounted = mount('stored-gap')
+      .mockResolvedValueOnce({
+        ...page(3819),
+        messages: Array.from({ length: 141 }, (_, at) => ({
+          id: 3819 + at,
+          role: 'user' as const,
+          content: `prompt ${3819 + at}`,
+          timestamp: 3819 + at
+        }))
+      })
+    const mounted = mount('stored-bridge')
+    await act(async () => void (await mounted.window.revealRow(4000, new AbortController().signal)))
+    const beforePrepend = vi.fn()
+    await act(async () => expect(await mounted.window.expandWindow(beforePrepend)).toBe(true))
+
+    expect(api.mock.calls[3][0].path).toContain('offset=159&limit=141')
+    expect(beforePrepend).toHaveBeenCalledOnce()
+    expect(mounted.window.currentMessages?.map(message => message.rowId)).toEqual([
+      ...Array.from({ length: 260 }, (_, at) => 3700 + at),
+      ...Array.from({ length: 120 }, (_, at) => 4000 + at)
+    ])
+  })
+
+  it.each([
+    ['is too long to read whole', 3000],
+    ['cannot be read', 300]
+  ])('shows the older page on its own when the turn before the anchor %s', async (_case, offset) => {
+    vi.spyOn(window.hermesDesktop, 'api')
+      .mockRejectedValue(new Error('offline'))
+      .mockResolvedValueOnce({ ...page(4000), pagination: { ...page(4000).pagination, offset } })
+      .mockResolvedValueOnce(index([3700, 4000]))
+      .mockResolvedValueOnce(page(3700))
+    const mounted = mount(`stored-gap-${offset}`)
 
     await act(async () => {
       await mounted.window.revealRow(4000, new AbortController().signal)

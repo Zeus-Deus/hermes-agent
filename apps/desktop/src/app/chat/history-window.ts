@@ -15,6 +15,12 @@ import { mergeNewerTranscriptPage, mergeOlderTranscriptPage } from './transcript
 
 export const HISTORY_WINDOW_LIMIT = 120
 
+/** Rows per forward read. A tool-heavy turn folds hundreds of rows into one line, so a small page often shows nothing. */
+export const NEWER_PAGE_LIMIT = 500
+
+/** The longest stretch between two prompts that paging up reads whole, so the turn in between is not skipped. */
+const MAX_BRIDGED_ROWS = 2000
+
 /** The around route is intentionally isolated from tail/backfill bookkeeping. */
 export interface HistoryWindowResponse extends SessionMessagesResponse {
   pagination: NonNullable<SessionMessagesResponse['pagination']> & {
@@ -139,6 +145,14 @@ async function fetchPageBefore(
 /** The backend's own answer for a prompt that is no longer shown, not any 404 (a missing route, a proxy). */
 const promptGone = (error: unknown) => String(error).includes('Prompt not found')
 
+interface NewerRows {
+  messages: ChatMessage[]
+  headRowId?: number
+  rawReturned: number
+  boundaryRowId?: number
+  hasMore: boolean
+}
+
 /**
  * Read forward from a window's last display row (`endOffset - 1`), so the
  * first row returned proves whether the read continues the window. Only the
@@ -148,14 +162,9 @@ async function fetchNewerHistoryPage(
   storedId: string,
   endOffset: number,
   scope: ProfileScope,
-  signal: AbortSignal
-): Promise<{
-  messages: ChatMessage[]
-  headRowId?: number
-  rawReturned: number
-  boundaryRowId?: number
-  hasMore: boolean
-}> {
+  signal: AbortSignal,
+  limit = NEWER_PAGE_LIMIT
+): Promise<NewerRows> {
   signal.throwIfAborted()
 
   const route = historyRoute(storedId, scope)
@@ -163,7 +172,7 @@ async function fetchNewerHistoryPage(
   const query = new URLSearchParams({
     order: 'oldest',
     offset: String(endOffset - 1),
-    limit: String(HISTORY_WINDOW_LIMIT),
+    limit: String(limit),
     include_compacted: 'true',
     tool_preview_chars: String(TOOL_OUTPUT_PREVIEW_CHARS)
   })
@@ -180,11 +189,11 @@ async function fetchNewerHistoryPage(
 
   signal.throwIfAborted()
 
-  if (!Array.isArray(response.messages) || response.messages.length > HISTORY_WINDOW_LIMIT) {
+  if (!Array.isArray(response.messages) || response.messages.length > limit) {
     throw new Error('History response exceeds the bounded page size.')
   }
 
-  const pageLimit = Number(response.pagination?.limit) || HISTORY_WINDOW_LIMIT
+  const pageLimit = Number(response.pagination?.limit) || limit
   const newer = response.messages.slice(1)
 
   return {
@@ -194,6 +203,49 @@ async function fetchNewerHistoryPage(
     boundaryRowId: rawRowId(newer.at(-1)),
     hasMore: response.messages.length >= pageLimit
   }
+}
+
+function appendNewerRows(page: HistoryPage, next: NewerRows): HistoryPage {
+  return {
+    ...page,
+    messages: mergeNewerTranscriptPage(page.messages, next.messages),
+    newerAvailable: next.hasMore,
+    endOffset: page.endOffset + next.rawReturned,
+    boundaryRowId: next.boundaryRowId ?? page.boundaryRowId
+  }
+}
+
+/**
+ * Extend `older` forward until it touches `current`: a turn longer than one page otherwise leaves a hole, and
+ * paging up would skip its answer. A longer hole, a failed read, or rows that do not continue the page leave `older`
+ * as it is.
+ */
+async function bridgeToWindow(
+  storedId: string,
+  older: HistoryPage,
+  current: HistoryPage,
+  scope: ProfileScope,
+  signal: AbortSignal
+): Promise<HistoryPage> {
+  if (current.offset - older.endOffset > MAX_BRIDGED_ROWS) {
+    return older
+  }
+
+  let page = older
+
+  while (page.endOffset < current.offset) {
+    // One row of overlap proves the read continues the page; it must end where the window starts.
+    const limit = Math.min(NEWER_PAGE_LIMIT, current.offset - page.endOffset + 1)
+    const next = await fetchNewerHistoryPage(storedId, page.endOffset, scope, signal, limit)
+
+    if (page.boundaryRowId === undefined || next.headRowId !== page.boundaryRowId || next.rawReturned === 0) {
+      return older
+    }
+
+    page = appendNewerRows(page, next)
+  }
+
+  return page
 }
 
 function mergeOlderHistoryPages(current: HistoryPage, next: HistoryPage): { contiguous: boolean; page: HistoryPage } {
@@ -520,7 +572,11 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
           return false
         }
 
-        const merged = mergeOlderHistoryPages(current, next)
+        const bridged = await bridgeToWindow(captured.storedId, next, current, captured.scope, controller.signal).catch(
+          () => next
+        )
+
+        const merged = mergeOlderHistoryPages(current, bridged)
 
         // A window replaced while this one was in flight owns the display page.
         if (
@@ -612,20 +668,10 @@ export function useHistoryWindow({ scopeKey, storedId, scope, isCurrent }: Histo
         return false
       }
 
-      const merged = mergeNewerTranscriptPage(current.messages, next.messages)
+      const grown = appendNewerRows(current, next)
+      setSelection({ lifetime: captured.lifetime, page: grown })
 
-      setSelection({
-        lifetime: captured.lifetime,
-        page: {
-          ...current,
-          messages: merged,
-          newerAvailable: next.hasMore,
-          endOffset: current.endOffset + next.rawReturned,
-          boundaryRowId: next.boundaryRowId ?? current.boundaryRowId
-        }
-      })
-
-      return merged !== current.messages
+      return grown.messages !== current.messages
     } catch {
       return false
     } finally {
