@@ -236,8 +236,18 @@ export function ReorderableList({
       ;(document.activeElement as HTMLElement | null)?.blur()
     }
 
+    // The last hover can outlive the row's eligibility (e.g. a link appeared mid-drag).
+    const id = String(active.id)
+    const from = ids.indexOf(id)
+
+    if (from < 0) {
+      return
+    }
+
     if (dropped) {
-      outside?.onDrop(String(active.id))
+      if (outside?.accepts(id)) {
+        outside.onDrop(id)
+      }
 
       return
     }
@@ -246,10 +256,9 @@ export function ReorderableList({
       return
     }
 
-    const from = ids.indexOf(String(active.id))
     const to = ids.indexOf(String(overItem.id))
 
-    if (from >= 0 && to >= 0) {
+    if (to >= 0) {
       onReorder(arrayMove(ids, from, to))
     }
   }

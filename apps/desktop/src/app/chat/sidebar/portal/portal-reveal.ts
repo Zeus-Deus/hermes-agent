@@ -47,13 +47,21 @@ export function useRevealWhenSelected<T extends HTMLElement>(selected: boolean):
       return
     }
 
-    revealInScroller(el, scroller)
+    // A linked chat can be shown under a different agent. Follow the actual selected
+    // row in this list, not its owner's heading, including while the layout settles.
+    const reveal = () => {
+      const nested = scroller.querySelector<HTMLElement>(
+        '[data-linked-role="child"] > .portal-session-row[aria-current="page"]'
+      )
+      revealInScroller(nested ?? el, scroller)
+    }
+    reveal()
 
     if (typeof ResizeObserver === 'undefined') {
       return
     }
 
-    const follow = new ResizeObserver(() => revealInScroller(el, scroller))
+    const follow = new ResizeObserver(reveal)
     const stop = () => follow.disconnect()
     const timer = setTimeout(stop, SETTLE_MS)
     follow.observe(scroller)

@@ -846,6 +846,28 @@ separate tab stop, so anything clickable must `stopPropagation()` (or the click
 opens the chat) and should have another way in. A slot that renders `null` takes
 no room — rows a plugin declines keep their exact geometry.
 
+To group related chats in the redesigned sidebar, contribute a readable atom of
+links. The host renders its own rows and opens each chat on its original machine.
+Use a namespace import to keep the plugin loadable on builds without this area:
+
+```ts
+import * as sdk from '@hermes/plugin-sdk'
+
+const links = sdk.atom<readonly sdk.SessionLink[]>([])
+if (sdk.SESSION_LINKS_AREA) {
+  ctx.register({ id: 'related', area: sdk.SESSION_LINKS_AREA, data: { links } })
+}
+// After resolving both endpoints:
+links.set([{ parent, child }])
+```
+
+Each endpoint has five string fields: `connectionId`, `profile` (roster alias),
+`targetProfile` (served profile, otherwise `profile`), `installId` (the roster
+source's backend identity) and `sessionId` (durable stored id). Only unambiguous,
+loaded, standalone chats under visible agents can group. The display is one level
+deep; search, pins, projects and native branches keep their ordinary placement.
+Removing a link or unloading the plugin restores the list without writing session data.
+
 Pair it with the session list API, which writes the same stores the app's own
 controls write (so a plugin action and a hand click can never disagree):
 

@@ -1827,6 +1827,13 @@ export { reasoningEffortLabel } from '@/lib/reasoning-effort'
  *  setup.runtime_check, reconciled) — pass `host.request`. Don't hand-roll
  *  readiness from raw RPC shapes. */
 export { evaluateRuntimeReadiness, type RuntimeReadinessResult } from '@/lib/runtime-readiness'
+/** Group existing chats without changing their ownership, order or stored metadata. */
+export {
+  SESSION_LINKS_AREA,
+  type SessionLink,
+  type SessionLinkEndpoint,
+  type SessionLinksContribution
+} from '@/lib/session-links'
 /** Row-decoration slots: register a `data` contribution with a `render` for
  *  `SESSION_ROW_AREAS.leading` / `.trailing` to decorate sidebar session rows
  *  (the props carry the row's stored session id). */

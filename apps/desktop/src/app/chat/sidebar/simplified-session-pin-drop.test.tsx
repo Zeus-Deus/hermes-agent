@@ -10,6 +10,7 @@ import type { SessionInfo } from '@/hermes'
 import { $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions } from '@/store/session'
+import { stubMenuDomApis } from '@/test/jsdom'
 import { makeSessionInfo } from '@/test/session-info'
 
 import { startSessionDrag } from '../session-drag'
@@ -17,6 +18,7 @@ import { startSessionDrag } from '../session-drag'
 import { SimplifiedPinnedSessions } from './simplified-pinned-sessions'
 import { sessionRowKey } from './simplified-session-identity'
 import { SimplifiedSessionList } from './simplified-session-list'
+import type { SessionLinks } from './use-session-links'
 
 // The shared session drag is spied, never run: a press must arm it (HADESK-167), while dnd-kit's
 // own drag stays real for the drop tests. The real module is kept for the rest — the drop selectors.
@@ -101,10 +103,18 @@ interface SidebarProps {
   onUpdate: (row: SessionInfo, field: 'pinned' | 'unread', value: boolean) => void
   pinned?: SessionInfo[]
   pinPending?: (row: SessionInfo) => boolean
+  sessionLinks?: SessionLinks
 }
 
 /** The Pinned section over one agent's chats, as the redesigned sidebar stacks them. */
-function Sidebar({ ambiguousIds = new Set(), onReorder = noop, onUpdate, pinned = [], pinPending }: SidebarProps) {
+function Sidebar({
+  ambiguousIds = new Set(),
+  onReorder = noop,
+  onUpdate,
+  pinned = [],
+  pinPending,
+  sessionLinks
+}: SidebarProps) {
   const shared = {
     activeSessionId: null,
     ambiguousIds,
@@ -126,7 +136,7 @@ function Sidebar({ ambiguousIds = new Set(), onReorder = noop, onUpdate, pinned 
           <SimplifiedPinnedSessions {...shared} onReorder={noop} sessions={pinned} />
           <section data-session-unpin-drop="" data-slot="agent-section">
             <div className="portal-agent-sessions">
-              <SimplifiedSessionList {...shared} onReorder={onReorder} sessions={chats} />
+              <SimplifiedSessionList {...shared} onReorder={onReorder} sessionLinks={sessionLinks} sessions={chats} />
             </div>
           </section>
         </RootTooltipProvider>
@@ -206,6 +216,37 @@ it('pins a chat dropped on Pinned, the way its menu does, and leaves the agent�
   expect(onUpdate).toHaveBeenCalledTimes(1)
   expect(onUpdate).toHaveBeenCalledWith(chats[2], 'pinned', true)
   expect(onReorder).not.toHaveBeenCalled()
+})
+
+it.each(['parent', 'child'])('rejects a pending pin when the dragged row becomes a linked %s', async role => {
+  const onUpdate = vi.fn()
+  const onReorder = vi.fn()
+  const { rerender } = render(<Sidebar onReorder={onReorder} onUpdate={onUpdate} />)
+  const section = doc.querySelector('[data-slot="pinned-section"]')!
+
+  await carry(agentRow('Chat 2'), 150, 50)
+  expect(section.getAttribute('data-session-drop-hover')).toBe('true')
+
+  // Chat 0 keeps the same drag context alive; release without another pointer move.
+  const [parent, child] = role === 'parent' ? [chats[2], chats[1]] : [chats[1], chats[2]]
+  const sessionLinks = { children: new Map([[parent, [child]]]), nested: new Set([child]) }
+  rerender(<Sidebar onReorder={onReorder} onUpdate={onUpdate} sessionLinks={sessionLinks} />)
+  await letGo(150, 50)
+
+  expect(section.hasAttribute('data-session-drop-hover')).toBe(false)
+  expect(onUpdate).not.toHaveBeenCalled()
+  expect(onReorder).not.toHaveBeenCalled()
+})
+
+it('still pins a linked chat by explicit menu choice', async () => {
+  stubMenuDomApis()
+  const onUpdate = vi.fn()
+  const sessionLinks = { children: new Map([[chats[1], [chats[2]]]]), nested: new Set([chats[2]]) }
+  render(<Sidebar onUpdate={onUpdate} sessionLinks={sessionLinks} />)
+
+  fireEvent.contextMenu(screen.getByText('Chat 2'))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Pin' }))
+  expect(onUpdate).toHaveBeenCalledWith(chats[2], 'pinned', true)
 })
 
 // Carried sideways out of the sidebar — toward a workspace pane to split the chat there — the row

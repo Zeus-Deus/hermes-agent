@@ -80,6 +80,14 @@ export function agentKey(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile'
   return agentSidebarKey(agentOwner(agent))
 }
 
+/** The machine header and anything nesting rows under it must agree on legacy local folds. */
+export function machineDisclosure(machineKey: string, expanded: Record<string, boolean>) {
+  const gatewayId = JSON.stringify(['gateway', machineKey])
+  const legacyLocalId = machineKey === 'local' ? JSON.stringify(['gateway', null]) : null
+
+  return { gatewayId, open: expanded[gatewayId] ?? (legacyLocalId ? expanded[legacyLocalId] : undefined) ?? true }
+}
+
 /** Stable listed-row identity: normalizes only the machine ID (`null` and `'local'` share
  *  `'local'`) while preserving `agent.profile`, so sibling rows targeting the same backend
  *  profile (such as an alias row `research -> default` beside `default`) keep distinct keys. */

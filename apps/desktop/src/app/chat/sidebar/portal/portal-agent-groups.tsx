@@ -60,7 +60,7 @@ import { $sessionTiles } from '@/store/session-states'
 import { type NewSessionSplitHandler, startNewSessionDrag } from '../../new-session-drag'
 import { $pendingNewSessionTabs, newSessionTabKey } from '../../new-session-tab'
 import { tileOwnerRoute } from '../../session-tile-owner'
-import { useAgentSections } from '../agent-sections'
+import { type AgentSectionBlock, useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
 import { SimplifiedBotChatRow, useBotModeLoaded } from '../simplified-bot-chat-row'
@@ -71,10 +71,12 @@ import {
   startSimplifiedAgentSession
 } from '../simplified-new-session-model'
 import { sessionRowKey } from '../simplified-session-identity'
+import type { SessionLinks, useSessionLinks } from '../use-session-links'
 import {
   agentKey,
   agentOwner,
   agentRowKey,
+  machineDisclosure,
   type SimplifiedAgent,
   type useSimplifiedAgents
 } from '../use-simplified-agents'
@@ -93,7 +95,12 @@ import { useRevealWhenSelected } from './portal-reveal'
 import { PortalSectionHeader } from './portal-section-header'
 import { useAgentOutline, useCaretFlip } from './portal-sidebar-motion'
 
-interface PortalAgentGroupsProps {
+export interface AgentSessionRenderer {
+  projectLinks?: ReturnType<typeof useSessionLinks>
+  renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent, links?: SessionLinks) => ReactNode
+}
+
+interface PortalAgentGroupsProps extends AgentSessionRenderer {
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]
   expanded: Record<string, boolean>
@@ -101,7 +108,6 @@ interface PortalAgentGroupsProps {
   hideMessaging?: boolean
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
-  renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
   /** Whether the backend holds older chats of the agent's that its list pages in: content to fold
    *  even while none of its chats is loaded unpinned (HADESK-268). */
   hasMore?: (agent: SimplifiedAgent) => boolean
@@ -546,6 +552,46 @@ function buildMachineGroups(
   return groups
 }
 
+// All machines must agree on which destinations are folded before any one renders its chats.
+function groupAgentSections(
+  groups: ReadonlyMap<string, MachineGroup>,
+  sectionsOf: ReturnType<typeof useAgentSections>,
+  expanded: Record<string, boolean>,
+  searching: boolean
+) {
+  const sections = new Map<string, { block: AgentSectionBlock; id: string; open: boolean }[]>()
+  const foldedAgents = new Set<string>()
+
+  if (!sectionsOf) {
+    return { sections, foldedAgents }
+  }
+
+  for (const [machineKey, { agents, connectionId }] of groups) {
+    const blocks = sectionsOf(agents).filter(block => block.rows.length > 0)
+
+    // A machine with no filed agent stays flat, even if Unassigned used to be folded.
+    if (!blocks.some(block => block.id)) {
+      continue
+    }
+
+    const disclosures = blocks.map(block => {
+      const id = JSON.stringify(['section', connectionId, block.id])
+      const open = searching || (expanded[id] ?? true)
+
+      if (!open) {
+        for (const agent of block.rows) {
+          foldedAgents.add(agentKey(agent))
+        }
+      }
+
+      return { block, id, open }
+    })
+    sections.set(machineKey, disclosures)
+  }
+
+  return { sections, foldedAgents }
+}
+
 /** Sort each machine's agents pinned-first and return the pinned agent keys. */
 function sortPinnedGroups(
   groups: Map<string, MachineGroup>,
@@ -747,6 +793,8 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   })
 
   const pinnedAgents = botMode ? sortPinnedGroups(groups, roster, botMeta) : new Set<string>()
+  const { sections, foldedAgents } = groupAgentSections(groups, sectionsOf, props.expanded, Boolean(query))
+  const sessionLinks = props.projectLinks?.(foldedAgents)
 
   // The hook already ordered agent machines; sorting here places a saved machine with no agent in
   // its persisted slot too, so drag reorder and Move up / Move down agree with the rendered list.
@@ -804,7 +852,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             {botMode && machineOrderKey(agent.connectionId) === machineOrderKey(owner) && (
               <AgentScreenRow agent={agent} />
             )}
-            {props.renderSessions(chatsOf(agent), agent)}
+            {props.renderSessions(chatsOf(agent), agent, sessionLinks)}
           </>
         )}
         collapsedSessions={collapsedSessions}
@@ -834,25 +882,14 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     )
   }
 
-  // Bot Mode sections group the cards INSIDE each machine, as the classic Bots pane nests them under
-  // its gateway headings. A machine none of whose agents is filed stays a plain list: one lone
-  // "Unassigned" heading there would say nothing.
-  const renderMachineAgents = (
-    connectionId: null | string,
-    machineKey: string,
-    group: SimplifiedAgent[],
-    deviceOpen: boolean
-  ) => {
-    const blocks = sectionsOf?.(group).filter(block => block.rows.length > 0)
+  const renderMachineAgents = (machineKey: string, group: SimplifiedAgent[], deviceOpen: boolean) => {
+    const blocks = sections.get(machineKey)
 
-    if (!blocks?.some(block => block.id)) {
+    if (!blocks) {
       return group.map(agent => renderCard(agent, machineKey, group, machineKey, deviceOpen))
     }
 
-    return blocks.map(block => {
-      const id = JSON.stringify(['section', connectionId, block.id])
-      const open = Boolean(query) || (props.expanded[id] ?? true)
-
+    return blocks.map(({ block, id, open }) => {
       return (
         <div
           aria-label={block.name || b.sections.unassigned}
@@ -879,17 +916,15 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   return (
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
-        {orderedGroups.map(([machineKey, { connectionId, agents: group, total }]) => {
+        {orderedGroups.map(([machineKey, { agents: group, total }]) => {
           // All-hidden machines, and machines a search matched nothing on, keep no orphan heading:
           // Hidden agents below the list (or clearing search) is the way back.
           if (!shownMachines.has(machineKey)) {
             return null
           }
 
-          const gatewayId = JSON.stringify(['gateway', machineKey])
-          const legacyLocalId = machineKey === 'local' ? JSON.stringify(['gateway', null]) : null
-          const expandedOpen = props.expanded[gatewayId] ?? (legacyLocalId ? props.expanded[legacyLocalId] : undefined)
-          const open = Boolean(query) || (expandedOpen ?? true)
+          const { gatewayId, open: expandedOpen } = machineDisclosure(machineKey, props.expanded)
+          const open = Boolean(query) || expandedOpen
           const machine = props.newAgent.find(offer => machineOrderKey(offer.connectionId) === machineKey)!
           const machineIndex = machineKeys.indexOf(machineKey)
           const machineDragging = dragMachine === machineKey
@@ -1025,7 +1060,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 {() => (
                   <div className="portal-machine-agents">
                     {group.length > 0 ? (
-                      renderMachineAgents(connectionId, machineKey, group, open)
+                      renderMachineAgents(machineKey, group, open)
                     ) : machine.selected && machine.state !== 'open' ? null : (
                       <div className="portal-machine-empty" data-slot="gateway-empty">
                         <p className="portal-sidebar-empty">

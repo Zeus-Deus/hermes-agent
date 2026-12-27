@@ -739,8 +739,30 @@ button.portal-section-title:hover {
   border-radius: var(--portal-sidebar-chat-radius);
 }
 
-.portal-branch-list .portal-row-mark:empty {
+.portal-branch-list .portal-row-mark:empty,
+.portal-session-item[data-linked-role='parent'] .portal-row-mark:empty {
   display: none;
+}
+
+/* A disclosure shares the leading gutter with the status mark, never covering a live dot. */
+.portal-session-item [data-slot='session-links-toggle'] {
+  margin-inline: calc(-1 * var(--portal-space-tight));
+}
+
+/* The linked owner's name has its own line so it never competes with the title or live status. */
+.portal-session-item[data-linked-role='child'] .portal-session-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  padding-block: var(--portal-sidebar-branch-gap);
+}
+
+.portal-session-item[data-linked-role='child'] .portal-session-meta-agent {
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-sidebar-meta-font);
+  font-size: var(--portal-sidebar-caption);
+  line-height: var(--portal-sidebar-label-line);
+  white-space: nowrap;
 }
 
 /* A branch of a branch indents one half-step further per level under its own parent, as classic's
