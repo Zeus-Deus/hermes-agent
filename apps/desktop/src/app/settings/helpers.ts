@@ -310,6 +310,13 @@ const LOCAL_SHOW_REASONING = 'display.platforms.cli.show_reasoning'
 
 /** The value a Settings field shows. A quoted Reasoning Blocks value reads as the gateway's `_norm_bool`. */
 export function configFieldValue(config: HermesConfigRecord, key: string): unknown {
+  if (key === 'cron.proactive') {
+    // Match suggestion_policy: unset is on; an unrecognised value is never permission.
+    const policy = getNested(config, key)
+
+    return policy == null || /^(?:true|yes|on|1)$/i.test(String(policy).trim())
+  }
+
   if (key !== 'display.show_reasoning') {
     return getNested(config, key)
   }

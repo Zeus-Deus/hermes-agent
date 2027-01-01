@@ -1310,6 +1310,7 @@ export const esOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      cron: { proactive: 'Proactividad', discoveryFeeds: 'Fuentes públicas (opcional)' },
       'voice.clientDirect': 'Llamar directamente a los proveedores de voz',
       'stt.streaming': 'Transcripción en vivo',
       'stt.openai.streamingModel': 'Modelo de transcripción en vivo de OpenAI',
@@ -1513,6 +1514,10 @@ export const esOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      cron: {
+        proactive: 'Sugerir próximos pasos en el chat y en Inicio. Las rutinas existentes siguen activas.',
+        discoveryFeeds: 'Comprueba un sitio y añade hasta tres fuentes públicas. Al visitar Inicio, tu modelo puede comparar las novedades con tus recuerdos guardados una vez al día. Puede generar cargos. Los sitios no reciben tus recuerdos.'
+      },
       'voice.clientDirect':
         'Cuando esta app está conectada a una máquina remota, llama ella misma a los proveedores de voz a texto y de texto a voz con la configuración y la clave de esa máquina, en lugar de pasar el audio por ella. Desactivado: todo el audio pasa por la máquina.',
       'stt.streaming':

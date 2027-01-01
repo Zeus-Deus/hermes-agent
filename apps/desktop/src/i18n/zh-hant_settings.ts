@@ -1,6 +1,7 @@
 import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import type { TranslationOverrides } from './define-locale'
+import { zhHantAuxTasks } from './zh-hant_aux_tasks'
 import { zhHantDelegationRouting } from './zh-hant_delegation_routing'
 import { zhHantMemoryLayers } from './zh-hant_memory_layers'
 import { zhHantPersonalities } from './zh-hant_personalities'
@@ -501,6 +502,7 @@ export const zhHantSettings = {
       }
     },
     fieldLabels: defineFieldCopy({
+      cron: { proactive: '主動建議', discoveryFeeds: '公開來源（選填）' },
       'voice.clientDirect': '直接呼叫語音服務商',
       'stt.streaming': '即時轉寫',
       'stt.openai.streamingModel': 'OpenAI 即時轉寫模型',
@@ -707,6 +709,10 @@ export const zhHantSettings = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      cron: {
+        proactive: '在聊天和首頁建議下一步操作。現有的例行任務會繼續執行。',
+        discoveryFeeds: '檢查網站後，最多可新增三個公開來源。開啟首頁時，模型可將新文章與已儲存的記憶比對，每天最多一次，可能產生費用。網站不會收到你的記憶。'
+      },
       'voice.clientDirect':
         '本應用程式連線到遠端機器時，會使用該機器的設定與金鑰直接呼叫語音轉文字和文字轉語音服務商，而不是透過該機器轉送音訊。關閉後，所有音訊都經由該機器轉送。',
       'stt.streaming': '說話時即時顯示文字（OpenAI、xAI、ElevenLabs）。發生任何錯誤時改用錄音。',
@@ -1330,19 +1336,7 @@ export const zhHantSettings = {
       moaReferenceHint: '默認每輪僅建議一次',
       moaNotConnected: '未連接',
       moaOpenProviders: '開啟提供方',
-      tasks: {
-        vision: { label: '視覺', hint: '圖片分析' },
-        compression: { label: '壓縮', hint: '上下文壓縮' },
-        approval: { label: '核准', hint: '智慧自動核准' },
-        mcp: { label: 'MCP', hint: 'MCP 工具路由' },
-        title_generation: { label: '標題生成', hint: '工作階段標題' },
-        review: { label: '評審', hint: '/review 評審子代理' },
-        voice_chat: { label: '語音聊天', hint: '語音模式回覆' },
-        triage_specifier: { label: '分類指定', hint: '看板任務規格補全' },
-        kanban_decomposer: { label: '看板分解', hint: '任務拆解' },
-        profile_describer: { label: '設定檔描述', hint: '自動生成設定檔描述' },
-        curator: { label: '策展器', hint: '技能使用審查' }
-      },
+      tasks: zhHantAuxTasks,
       subagents: {
         inherit: '繼承主代理設定',
         modelOnly: '自訂模型（沿用主代理憑證）',

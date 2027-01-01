@@ -1,6 +1,7 @@
 """Regression tests for auxiliary extra_body reasoning conflicts with reasoning_config."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import httpx
@@ -244,3 +245,23 @@ def test_no_reasoning_config_preserves_explicit_extra_body_controls():
         task="compression",
     )
     assert deepseek_kwargs["extra_body"]["thinking"] == {"type": "disabled"}
+
+
+@pytest.mark.parametrize("cap_key", ["max_tokens", "max_completion_tokens"])
+def test_custom_responses_maps_chat_controls_without_losing_provider_policy(cap_key):
+    client = SimpleNamespace(base_url="https://inference.example/v1")
+    adapter = aux._CodexCompletionsAdapter(client, "gpt-5.4")
+    policy = {"data_collection": "deny"}
+    request = {"reasoning_effort": "none", cap_key: 400, "extra_body": {"provider": policy}}
+    body, _, _ = adapter._build_responses_kwargs(request)
+    assert body.get("max_output_tokens") == 400
+    assert body.get("reasoning") == {"effort": "none"} and "include" not in body
+    assert body["extra_body"]["provider"] == policy
+    assert not body["store"] and cap_key not in body and "reasoning_effort" not in body
+
+
+def test_explicit_chat_limit_stays_off_the_codex_backend():
+    client = SimpleNamespace(base_url="https://chatgpt.com/backend-api/codex")
+    adapter = aux._CodexCompletionsAdapter(client, "gpt-5.4")
+    body, _, _ = adapter._build_responses_kwargs({"max_tokens": 400})
+    assert not ({"max_output_tokens", "max_tokens", "reasoning"} & body.keys())

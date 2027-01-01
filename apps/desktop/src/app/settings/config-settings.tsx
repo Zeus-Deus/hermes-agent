@@ -48,6 +48,8 @@ import { AgentConfigFields } from './agent-config-fields'
 import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
+  followDiscoverySave,
+  guardDiscoveryEdit,
   newConfigDraft,
   rebaseOnFile,
   saveDraftSnapshot,
@@ -351,12 +353,16 @@ function filterConfigVisibleFields(
   fields: [string, ConfigFieldSchema][],
   config: HermesConfigRecord,
   agentModel: boolean | undefined,
-  unifiedGlobalModel: boolean
+  unifiedGlobalModel: boolean,
+  scopeProfile: string | undefined
 ): [string, ConfigFieldSchema][] {
   const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  // Generic config treats “current” as the ambient home, not a literal profile name.
+  const ambiguous = scopeProfile?.trim().toLowerCase() === 'current'
 
   return voiceFiltered.filter(
     ([key]) =>
+      !(ambiguous && (key === 'cron.discovery_feeds' || key === 'cron.proactive')) &&
       key !== DELEGATION_ROUTE_COMPANION_KEY &&
       (!(agentModel || unifiedGlobalModel) || key !== 'fallback_providers') &&
       (!unifiedGlobalModel || key !== 'model_context_length')
@@ -650,6 +656,9 @@ function ConfigSettingsInner({
       return
     }
 
+    if (draft.current) {
+      followDiscoverySave(draft.current)
+    }
     draft.current = null
     savedDiscoverySignatureRef.current = undefined
     setConfig(null)
@@ -758,6 +767,9 @@ function ConfigSettingsInner({
       }
     })
 
+    // A save-on-leave can be a retry with no intervening edit.
+    guardDiscoveryEdit(pending, pending.baseline)
+    followDiscoverySave(pending)
     return pending.queue
   }
 
@@ -787,6 +799,7 @@ function ConfigSettingsInner({
     const version = draft.current.version + 1
     draft.current.removals.push(...removed.map(path => ({ path, version })))
 
+    guardDiscoveryEdit(draft.current, next)
     draft.current.config = next
     draft.current.version += 1
     setConfig(next)
@@ -983,7 +996,7 @@ function ConfigSettingsInner({
     )
   }
 
-  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel)
+  const visibleFields = filterConfigVisibleFields(activeSectionId, fields, config, agentModel, unifiedGlobalModel, scopeProfile)
   if (portalSafety) {
     return renderPage(
       <PortalSafetySettings
@@ -1052,6 +1065,7 @@ function ConfigSettingsInner({
               ? agentCopy.voiceModeDescription
               : agentRowCopy(key).descriptionOverride)
           }
+          disabled={key === 'cron.discovery_feeds' && !configFieldValue(config, 'cron.proactive')}
           enumOptions={
             key === 'tts.elevenlabs.voice_id'
               ? enumOptionsFor(key, getNested(config, key), config, elevenLabsVoiceOptions ?? undefined)

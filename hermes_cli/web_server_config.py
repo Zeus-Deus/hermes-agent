@@ -14,8 +14,10 @@ from hermes_cli.config import (
     read_raw_config,
 )
 from hermes_cli.config_backend import refusing_locked_omissions
+from hermes_cli.config_defaults_auxiliary import AUX_AUTO_USES_MAIN
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
 from hermes_cli.plugins_cmd_toggle import _discover_context_engines
+from hermes_cli.providers import custom_provider_slug, resolve_user_provider
 from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
@@ -551,7 +553,7 @@ def _normalize_config_for_web(config: dict[str, Any]) -> dict[str, Any]:
 # in hermes_cli/config.py — listed here for deterministic ordering in the UI.
 _AUX_TASK_SLOTS: tuple[str, ...] = (
     "vision", "compression", "approval", "mcp", "title_generation", "review", "voice_chat",
-    "triage_specifier", "kanban_decomposer", "profile_describer", "curator",
+    "triage_specifier", "kanban_decomposer", "profile_describer", "curator", "proactivity",
 )
 
 
@@ -879,6 +881,34 @@ def _refuse_unwritable_aux_keys(slots: list, api_key: str) -> None:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _keep_aux_endpoint(slot: str, previous: str, provider: str, model: str, url: str) -> bool:
+    # An explicit return to the profile must also clear an endpoint-only pin (provider was auto).
+    if slot in AUX_AUTO_USES_MAIN and provider == "auto" and not model:
+        return False
+    return not url and provider in (previous, "custom")
+
+
+def _aux_assignment_targets(slots: tuple[str, ...], task: str, provider: str, model: str, url: str) -> list[str]:
+    if not provider:
+        raise HTTPException(status_code=400, detail="provider required for auxiliary")
+    if task and task not in slots:
+        raise HTTPException(status_code=400, detail=f"unknown auxiliary task: {task}")
+    targets = [task] if task else list(slots)
+    # Validate a bulk pick before writing even the first slot's key.
+    if not model and (url or provider not in ("auto", "main")) and AUX_AUTO_USES_MAIN.intersection(targets):
+        raise HTTPException(status_code=400, detail="A model is required to pin Proactivity.")
+    return targets
+
+
+def _aux_provider_pin(cfg: dict, slot: str, provider: str) -> str:
+    # Catalog rows may send a bare config key that also names a built-in alias. If
+    # that entry is removed, a private review must stop rather than change accounts.
+    if slot not in AUX_AUTO_USES_MAIN or provider.lower() in ("auto", "main", "custom", "local"):
+        return provider
+    entry = resolve_user_provider(provider, cfg.get("providers") or {})
+    return custom_provider_slug(entry.name, entry.id) if entry else provider
+
+
 def _apply_aux_assignment_sync(cfg: dict, provider: str, model: str, task: str, base_url: str, api_key: str,
                                reasoning_effort: Optional[str] = _UNSET) -> dict:
     from hermes_cli.config import save_config
@@ -907,22 +937,18 @@ def _apply_aux_assignment_sync(cfg: dict, provider: str, model: str, task: str, 
         save_config(cfg)
         return {"ok": True, "scope": "auxiliary", "reset": True}
 
-    if not provider:
-        raise HTTPException(status_code=400, detail="provider required for auxiliary")
-
-    targets = [task] if task else list(slots)
     new_provider = provider.strip().lower()
+    targets = _aux_assignment_targets(slots, task, new_provider, model, base_url)
     if base_url and api_key:
-        _refuse_unwritable_aux_keys([slot for slot in targets if slot in slots], api_key)
+        _refuse_unwritable_aux_keys(targets, api_key)
     for slot in targets:
-        if slot not in slots:
-            raise HTTPException(status_code=400, detail=f"unknown auxiliary task: {slot}")
         slot_cfg = _slot(slot)
         prev_provider = str(slot_cfg.get("provider") or "").strip().lower()
-        keeps_old_url = not base_url and (new_provider == prev_provider or new_provider == "custom")
+        pin = _aux_provider_pin(cfg, slot, provider)
+        keeps_old_url = _keep_aux_endpoint(slot, prev_provider, pin.strip().lower(), model, base_url)
         clear_aux_credentials_on_route_change(
-            slot_cfg, provider, base_url or (slot_cfg.get("base_url") if keeps_old_url else ""))
-        slot_cfg["provider"] = provider
+            slot_cfg, pin, base_url or (slot_cfg.get("base_url") if keeps_old_url else ""))
+        slot_cfg["provider"] = pin
         slot_cfg["model"] = model
         if base_url:
             # Sibling of the main-slot endpoint handling: an aux assignment for a custom/local

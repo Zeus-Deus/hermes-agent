@@ -52,6 +52,20 @@ def test_unknown_level_is_rejected_and_reset_clears_overrides(saved):
     assert all("reasoning_effort" not in slot for slot in cfg["auxiliary"].values())
 
 
+@pytest.mark.parametrize("provider, url", [
+    ("custom", "https://reader.example/v1"),
+    ("auto", "https://reader.example/v1"),
+    ("studio", ""),
+])
+def test_an_explicit_proactivity_pin_needs_a_model_before_saving(saved, provider, url):
+    cfg = {"auxiliary": {"proactivity": {"provider": "auto", "reasoning_effort": "low"}}}
+    with pytest.raises(HTTPException) as exc:
+        _apply_aux_assignment_sync(cfg, provider, "", "proactivity", url, "", reasoning_effort="high")
+    assert exc.value.status_code == 400 and "model" in exc.value.detail
+    assert not saved
+    assert cfg["auxiliary"]["proactivity"] == {"provider": "auto", "reasoning_effort": "low"}
+
+
 def test_voice_chat_effort_defaults_off_and_inherit_is_saved():
     """An unconfigured voice slot runs reasoning off; "Inherit" persists an explicit "" (#156822's
     cache-friendly opt-out) so the shipped default does not come back."""

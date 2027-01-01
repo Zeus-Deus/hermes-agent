@@ -28,6 +28,7 @@ import { askAboutErrorCopy } from '@/app/contrib/ask-about-error-copy'
 import { closedErrorCopy } from '@/app/discovery/closed-error-copy'
 import { discoveryCopy } from '@/app/discovery/discovery-copy'
 import { firstTimeCopy } from '@/app/discovery/first-time-copy'
+import { suggestionCopy } from '@/app/discovery/suggestion-copy'
 import { usageStatsCopy } from '@/app/discovery/usage-stats-copy'
 import { libraryCopy } from '@/app/library/library-copy'
 import { libraryHistoryCopy } from '@/app/library/library-history-copy'
@@ -46,6 +47,7 @@ import { readingWidthLabels } from '@/app/settings/appearance-advanced-copy'
 import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { appearanceThemeCopy } from '@/app/settings/appearance-theme-copy'
 import { cloudMachinesCopy } from '@/app/settings/cloud-machines-copy'
+import { discoveryFeedsCopy } from '@/app/settings/discovery-feeds-copy'
 import { machineVersionCopy } from '@/app/settings/machine-version-copy'
 import { rareFieldsCopy } from '@/app/settings/rare-fields-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
@@ -75,6 +77,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   connectionsCopyResolver,
   designSystemCopy,
   discoveryCopy,
+  discoveryFeedsCopy,
   firstTimeCopy,
   hiddenAgentCopy,
   libraryCopy,
@@ -103,6 +106,7 @@ export const REDESIGN_COPY_MODULES: readonly RedesignCopy<unknown>[] = [
   settingDirectiveCopy,
   settingsHomeCopy,
   settingsPagesCopy,
+  suggestionCopy,
   usageStatsCopy,
   voiceKindsCopy
 ]

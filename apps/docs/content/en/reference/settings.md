@@ -227,6 +227,13 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `auxiliary.monitor.reasoning_effort` | empty |  |  |  |
 | `auxiliary.monitor.timeout` | `60` |  |  |  |
 | `auxiliary.openrouter_model` | empty |  |  |  |
+| `auxiliary.proactivity.api_key` | empty |  |  |  |
+| `auxiliary.proactivity.base_url` | empty |  |  |  |
+| `auxiliary.proactivity.extra_body` | empty |  |  |  |
+| `auxiliary.proactivity.model` | empty |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `auxiliary.proactivity.provider` | `"auto"` |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `auxiliary.proactivity.reasoning_effort` | empty |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `auxiliary.proactivity.timeout` | `60` |  |  |  |
 | `auxiliary.profile_describer.api_key` | empty |  |  |  |
 | `auxiliary.profile_describer.base_url` | empty |  |  |  |
 | `auxiliary.profile_describer.extra_body` | empty |  |  |  |
@@ -451,6 +458,7 @@ A flag lasts for one launch. API keys and other secrets are variables, not setti
 | `cron.chronos.nas_jwks_url` | empty |  |  | [Chronos Managed-Cron Contract](../developer-guide/chronos-managed-cron-contract.md) |
 | `cron.chronos.portal_url` | `"https://portal.nousresearch.com"` |  |  | [Chronos Managed-Cron Contract](../developer-guide/chronos-managed-cron-contract.md) |
 | `cron.delivery.notify` | `true` |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
+| `cron.discovery_feeds` | empty |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
 | `cron.failure_repeat_alert_hours` | `6` |  |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
 | `cron.max_parallel_jobs` | unset | `HERMES_CRON_MAX_PARALLEL` **(wins)** |  | [Scheduled Tasks (Cron)](../user-guide/features/cron.md) |
 | `cron.media_send_timeout_seconds` | `300` | `HERMES_CRON_MEDIA_SEND_TIMEOUT` **(wins)** |  | [Telegram](../user-guide/messaging/telegram.md) |

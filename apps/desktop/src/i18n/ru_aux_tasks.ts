@@ -1,6 +1,7 @@
 import type { AuxTaskCopyMap } from './types_aux_tasks'
 
 export const ruAuxTasks: AuxTaskCopyMap = {
+  proactivity: { label: 'Инициатива', hint: 'Сопоставление новостей из открытых лент с сохранёнными сведениями' },
   vision: { label: 'Зрение', hint: 'Анализ изображений' },
   compression: { label: 'Сжатие', hint: 'Компрессия контекста' },
   approval: { label: 'Одобрение', hint: 'Умное авто-одобрение' },

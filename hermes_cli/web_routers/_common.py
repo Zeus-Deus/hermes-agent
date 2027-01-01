@@ -79,12 +79,13 @@ async def scoped_to_thread(profile: Optional[str], fn: Callable[[], Any]) -> Any
     return await asyncio.to_thread(_run)
 
 
-async def config_scoped_to_thread(profile: Optional[str], fn: Callable[[], Any]) -> Any:
+async def config_scoped_to_thread(profile: Optional[str], fn: Callable[[], Any], *, named: bool = False) -> Any:
     """Run ``fn()`` inside ``_config_profile_scope(profile)`` on a worker thread —
-    home + secret scope without the process-wide lock ``_profile_scope`` takes."""
+    home + secret scope without the process-wide lock ``_profile_scope`` takes.
+    With ``named=True``, a supplied name (even ``current``) identifies an exact owner."""
 
     def _run():
-        with _config_profile_scope(profile):
+        with _config_profile_scope(profile, named=named and bool((profile or "").strip())):
             return fn()
 
     return await asyncio.to_thread(_run)

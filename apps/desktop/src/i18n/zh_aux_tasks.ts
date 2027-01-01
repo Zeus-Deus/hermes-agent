@@ -1,6 +1,7 @@
 import type { AuxTaskCopyMap } from './types_aux_tasks'
 
 export const zhAuxTasks: AuxTaskCopyMap = {
+  proactivity: { label: '主动建议', hint: '将公开订阅源的更新与已保存的记忆匹配' },
   vision: { label: '视觉', hint: '图片分析' },
   compression: { label: '压缩', hint: '上下文压缩' },
   approval: { label: '审批', hint: '智能自动批准' },

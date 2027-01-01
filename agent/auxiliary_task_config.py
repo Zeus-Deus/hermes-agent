@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import contextlib
 import logging
+from collections.abc import Callable
 from contextvars import ContextVar
+from threading import Semaphore
 from typing import Any, Dict
 
 logger = logging.getLogger(__name__)
@@ -18,6 +20,31 @@ logger = logging.getLogger(__name__)
 # only), set by its ``policy_scope`` so its side tasks never read the profile. None (the default) reads
 # config.yaml.
 _SESSION_AUXILIARY: ContextVar = ContextVar("session_auxiliary", default=None)
+_ATTEMPT_GRANT: ContextVar[tuple[str, Callable[[], bool]] | None] = ContextVar("aux_attempt_grant", default=None)
+
+
+@contextlib.contextmanager
+def single_auxiliary_attempt(task: str, authorized: Callable[[], bool]):
+    """One physical dispatch, with consent checked after queueing and provider resolution.
+
+    A copied context must share the same spent grant. Recovery (including parameter repair)
+    cannot replay a prompt containing private context on a new request.
+    """
+    budget = Semaphore(1)
+
+    def claim() -> bool:
+        return budget.acquire(blocking=False) and authorized()
+
+    token = _ATTEMPT_GRANT.set((task, claim))
+    try:
+        yield
+    finally:
+        _ATTEMPT_GRANT.reset(token)
+
+
+def admit_auxiliary_attempt(task: str | None) -> bool:
+    grant = _ATTEMPT_GRANT.get()
+    return grant is None or grant[0] != task or grant[1]()
 
 
 @contextlib.contextmanager

@@ -1,6 +1,7 @@
 import type { AuxTaskCopyMap } from './types_aux_tasks'
 
 export const deAuxTasks: AuxTaskCopyMap = {
+  proactivity: { label: 'Proaktivität', hint: 'Neue Feed-Beiträge mit Erinnerungen abgleichen' },
   vision: {
     label: 'Sehen',
     hint: 'Bildanalyse'

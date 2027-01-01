@@ -150,6 +150,11 @@ def test_native_http_grants_are_single_use_and_bound_to_daemon(tmp_path):
                                headers=headers(ticket(home, descriptor))).status_code == 403, scope
         assert client.get('/api/config?profile=current',
                           headers=headers(ticket(home, descriptor))).status_code == 200
+        # A discovery owner is the literal profile name, even when it is called "current".
+        assert client.post('/api/cron/discovery/check?profile=current',
+                           headers=headers(ticket(home, descriptor))).status_code == 403
+        assert client.post('/api/cron/discovery/check?profile=default',
+                           headers=headers(ticket(home, descriptor))).json() == {'lead': None}
         assert client.get('/api/profiles', headers=headers(ticket(home, descriptor))).status_code == 200
         updated = client.put('/api/config', json={'profile': 'current', 'config': {
             'display': {'skin': 'ares'}}}, headers=headers(ticket(home, descriptor)))

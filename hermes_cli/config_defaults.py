@@ -718,6 +718,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # 60s default. Independent of "timeout" (the overall request budget). See #108104.
         "compression": _aux(120, no_progress_timeout=None),
         "approval": _aux(30),   # classifier — a fast/cheap model is recommended
+        "proactivity": _aux(60),  # read-only review of new items in approved feeds
         # /review reviewer: a full subagent on the async delegation rail, credentials resolved like
         # delegation.provider pins. "auto" + "" = main agent's model. api_mode forces transport:
         # chat_completions | anthropic_messages | codex_responses.
@@ -728,15 +729,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "enabled": True,
             "model_upgrade_enabled": True,  # False = keep the instant derived title, never call a model
             # session_search no longer uses an aux LLM (#27590); leftover auxiliary.session_search is ignored.
-            "provider": "auto",
-            "model": "",
-            "prefer_fast_model": False,
-            "base_url": "",
-            "api_key": "",
-            "timeout": 30,
-            "extra_body": {},
-            "reasoning_effort": "",
-            "language": "",
+            **_aux(30, prefer_fast_model=False, language=""),
         },
         "memory_query_rewrite": _aux(8, reasoning_effort=False),
         "tts_audio_tags": _aux(30),
@@ -1706,6 +1699,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "allow_agent_scheduling": False,
         # Hermes proposes jobs and adds suggestions on its own (off, or an unreadable value: only what you ask for).
         "proactive": True,
+        # Optional public RSS/Atom sources. No discovery reads or model calls on an empty list.
+        "discovery_feeds": [],
         # Pre-dispatch validation: before building any agent machinery, verify the provider API key
         # resolves (unless a fallback chain exists), attached skills are ready, and delivery
         # platforms are configured. Failure -> last_status=blocked_config, ONE alert, no LLM call.

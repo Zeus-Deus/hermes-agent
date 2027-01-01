@@ -205,6 +205,11 @@
   list-style: none;
 }
 
+/* A suggestion lives in the composer column, outside the padded welcome splash. */
+:root[data-shell='portal'] .discovery-suggestion {
+  --discovery-welcome-inset: 1rem;
+}
+
 /* The rows reach 17px past the text on each side, so the speaking row's fill (610 × 65, 18695:17349)
    frames it; the dividers keep to the text's width. */
 :root[data-shell='portal'] .discovery-welcome-places {

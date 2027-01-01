@@ -718,6 +718,24 @@ export function useComposerDraft({
     paintDraft(`${base}${sep}${text}`)
   }
 
+  // A suggestion can finish after a paste, a keystroke not yet mirrored, or a switch. Check and
+  // paint on this very editor in one step, not through the window's deferred insertion bus.
+  const offerDraft = (text: string) => {
+    const editor = editorRef.current
+
+    if (!editor?.isConnected || !visibleRef.current || inputDisabled || isElementInHiddenPane(editor)) {
+      return
+    }
+
+    if (draftScopeRef.current !== activeQueueSessionKey || activeQueueSessionKeyRef.current !== activeQueueSessionKey) {
+      return
+    }
+
+    if (!hasPendingFiles() && !attachmentScope.$attachments.get().length && !draftRef.current && !composerPlainText(editor)) {
+      paintDraft(text)
+    }
+  }
+
   // insertInlineRefs mutates the editor in place (chips), so it can't go through
   // paintDraft's re-render — it mirrors the resulting plain text and refocuses.
   const insertInlineRefs = (refs: InlineRefInput[]) => {
@@ -1043,6 +1061,7 @@ export function useComposerDraft({
     isHelpHint,
     isSteerableText,
     loadIntoComposer,
+    offerDraft,
     rememberDraftRetry,
     requestMainFocus,
     sessionIdRef,

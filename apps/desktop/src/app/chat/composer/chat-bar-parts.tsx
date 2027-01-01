@@ -8,6 +8,27 @@ import { $petActive } from '@/store/pet'
 import { $petOverlayActive } from '@/store/pet-overlay'
 
 import { COMPOSER_FADE_BACKGROUND } from './composer-utils'
+import type { ChatBarProps } from './types'
+
+interface ComposerLandingProps extends Pick<ChatBarProps, 'busy' | 'disabled' | 'landing'> {
+  hasComposerPayload: boolean
+  offerDraft: (text: string) => void
+  poppedOut: boolean
+}
+
+/** The greeting follows the composer. Suggestions stay on an empty, docked landing. */
+export function ComposerLanding({ busy, disabled, hasComposerPayload, landing, offerDraft, poppedOut }: ComposerLandingProps) {
+  if (!landing) {
+    return null
+  }
+
+  return (
+    <>
+      {landing.above}
+      {!hasComposerPayload && !busy && !disabled && !poppedOut && landing.whenEmpty?.(offerDraft)}
+    </>
+  )
+}
 
 interface ComposerDockGlowProps {
   dockProximity: number

@@ -1034,6 +1034,7 @@ export const zhOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      cron: { proactive: '主动建议', discoveryFeeds: '公开来源（可选）' },
       'voice.clientDirect': '直接调用语音服务商',
       'stt.streaming': '实时转写',
       'stt.openai.streamingModel': 'OpenAI 实时转写模型',
@@ -1240,6 +1241,10 @@ export const zhOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      cron: {
+        proactive: '在聊天和首页中建议下一步操作。现有的例行任务仍会运行。',
+        discoveryFeeds: '检查网站后，最多可添加三个公开来源。打开首页时，模型可将新文章与你保存的记忆进行匹配，每天最多一次，可能产生费用。网站不会收到你的记忆。'
+      },
       'voice.clientDirect':
         '本应用连接到远程机器时，会使用该机器的设置和密钥直接调用语音转文字和文字转语音服务商，而不是通过该机器中转音频。关闭后，所有音频都经该机器中转。',
       'stt.streaming': '说话时实时显示文字（OpenAI、xAI、ElevenLabs）。出现任何错误时改用录音。',

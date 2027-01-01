@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 
+import { DiscoverySuggestion } from '@/app/discovery/discovery-suggestion'
 import { LandingGreeting } from '@/app/discovery/starter-ideas'
 import { $introHoldsThread } from '@/components/onboarding/first-run/intro'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -13,6 +14,7 @@ import { $signUpRequired } from '@/store/visitor-access'
 import { isMainWindow } from '@/store/windows'
 
 import type { ComposerTarget } from './composer/focus'
+import type { ChatBarProps } from './composer/types'
 
 /** Classic's first-run intro on the main window's primary chat; the redesign's setup guide
  *  replaces it, so none of it holds the thread or marks the guide as arrived there. */
@@ -72,8 +74,8 @@ export function useChatLanding(
 }
 
 interface ComposerLanding {
-  /** What the landing lays above the composer: a newcomer's greeting. */
-  around?: { above: ReactNode }
+  /** The greeting stays put; the suggestion belongs only on an empty draft. */
+  around?: ChatBarProps['landing']
   /** The composer waits for a connection, except a visitor's who must sign up: what they send is
    *  held, never sent. */
   disabled: boolean
@@ -89,9 +91,17 @@ export function useComposerLanding(
   const signUpRequired = useStore($signUpRequired)
   const landing = centered && primary
 
-  const around = useMemo(
-    () => (landing ? { above: <LandingGreeting target={target} /> } : undefined),
-    [landing, target]
+  const around = useMemo<ComposerLanding['around']>(
+    () =>
+      landing
+        ? {
+            above: <LandingGreeting target={target} />,
+            whenEmpty: gatewayOpen && !signUpRequired
+              ? offerDraft => <DiscoverySuggestion offerDraft={offerDraft} />
+              : undefined
+          }
+        : undefined,
+    [gatewayOpen, landing, signUpRequired, target]
   )
 
   return { around, disabled: !gatewayOpen && !signUpRequired }

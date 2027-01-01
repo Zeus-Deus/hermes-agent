@@ -702,6 +702,98 @@ test('pathForRegistryBackendRequest uses the resolved registry backend scope', (
   )
 })
 
+test('private registry model writes name the reviewer owner, including a reused SSH mapping', () => {
+  const ssh = { mode: 'remote', remoteKind: 'ssh' }
+  const reused = { ...ssh, ssh: { remoteProfile: 'writer' } }
+  const url = { mode: 'remote', source: 'profile', remoteKind: 'url', remoteProfile: 'writer' }
+  const path = '/api/model/set?view=desktop'
+  const pin = { scope: 'auxiliary', task: 'proactivity', provider: 'custom', model: 'review' }
+  const clear = { scope: 'auxiliary', provider: 'auto', model: '' }
+
+  assert.equal(pathForRegistryBackendRequest(path, 'work', { ...url, launcher: { plugin: 'p' } }, 'POST', pin), path)
+  assert.equal(pathForRegistryBackendRequest(path, 'work', ssh, 'POST', { ...pin, task: 'vision' }), path)
+  assert.equal(pathForRegistryBackendRequest(path, 'work', ssh, 'POST', { ...clear, scope: 'main' }), path)
+  assert.equal(pathForRegistryBackendRequest(path, 'work', ssh, 'GET', pin), path)
+  assert.equal(pathForRegistryBackendRequest('/api/model/options', 'work', ssh, 'POST', pin), '/api/model/options')
+  assert.equal(pathForRegistryBackendRequest(`${path}&profile=work`, 'work', reused, 'POST', pin), `${path}&profile=writer`)
+  assert.equal(pathForRegistryBackendRequest(`${path}&profile=other`, 'work', reused, 'POST', pin), `${path}&profile=other`)
+
+  assert.deepEqual([
+    pathForRegistryBackendRequest(path, 'default', ssh, 'POST', pin),
+    pathForRegistryBackendRequest(path, 'work', ssh, 'POST', { ...clear, task: 'proactivity' }),
+    pathForRegistryBackendRequest(path, 'work', { ...ssh, remoteProfile: 'default' }, 'POST', clear),
+    pathForRegistryBackendRequest(path, 'work', reused, 'POST', { ...clear, task: '__reset__' }),
+    pathForRegistryBackendRequest(path, 'work', url, 'POST', { ...clear, task: '' })
+  ], ['default', 'work', 'default', 'writer', 'writer'].map(owner => `${path}&profile=${owner}`))
+})
+
+test('legacy reviewer assignments scope the backend owner without redirecting the pool or naming a sandbox', () => {
+  const path = '/api/model/set'
+  const override = { profileRemoteOverride: true, backendProfile: 'writer' }
+  const request = { requestMethod: 'POST', requestBody: { scope: 'auxiliary', task: 'proactivity' } }
+  const pooled = { primaryRemoteActive: true, ownEntry: true }
+
+  assert.deepEqual([
+    resolveProfileApiRequest('work', path, { ...request, ...override, profileSshOverride: true }),
+    resolveProfileApiRequest('work', path, { ...request, ...override, profileUrlOverride: true, primaryProfile: 'work' }),
+    resolveProfileApiRequest('work', path, { ...request, ...pooled, requestBody: { scope: 'auxiliary', task: '' } }),
+    resolveProfileApiRequest('work', path, { ...request, ...pooled, profileRemoteOverride: true }),
+    resolveProfileApiRequest('work', path, {
+      ...request, ...pooled, primaryProfile: 'work', primaryLaunched: true, profileRemoteOverride: true
+    })
+  ], [
+    { backendProfile: 'work', requestPath: `${path}?profile=writer` },
+    { backendProfile: null, requestPath: `${path}?profile=writer` },
+    { backendProfile: 'work', requestPath: `${path}?profile=work` },
+    { backendProfile: 'work', requestPath: path },
+    { backendProfile: null, requestPath: path }
+  ])
+})
+
+test('the reviewer picker and source settings read back the same mapped profile they change', () => {
+  const override = { profileRemoteOverride: true, profileUrlOverride: true, backendProfile: 'writer' }
+  const url = { mode: 'remote', remoteKind: 'url', source: 'profile', remoteProfile: 'writer' }
+  const ssh = { mode: 'remote', remoteKind: 'ssh', ssh: { remoteProfile: 'writer' } }
+  const settings = [
+    ['GET', '/api/model/auxiliary'],
+    ['GET', '/api/model/info'],
+    ['GET', '/api/model/options?explicit_only=1'],
+    ['GET', '/api/config?include_defaults=false'],
+    ['PUT', '/api/config']
+  ]
+
+  for (const [method, path] of settings) {
+    const expected = `${path}${path.includes('?') ? '&' : '?'}profile=writer`
+
+    assert.equal(resolveProfileApiRequest('work', path, { ...override, requestMethod: method }).requestPath, expected)
+    assert.equal(pathForRegistryBackendRequest(path, 'work', url, method), expected)
+    assert.equal(pathForRegistryBackendRequest(path, 'work', ssh, method), expected)
+    assert.equal(pathForRegistryBackendRequest(path, 'work', { ...url, launcher: {} }, method), path)
+  }
+})
+
+test('a URL override keeps every model write with the inventory that supplied it', () => {
+  const path = '/api/model/set'
+  const url = { mode: 'remote', remoteKind: 'url', source: 'profile', remoteProfile: 'writer' }
+  const override = { profileRemoteOverride: true, profileUrlOverride: true, backendProfile: 'writer' }
+
+  for (const body of [{ scope: 'main' }, { scope: 'auxiliary', task: 'vision' }]) {
+    const request = { ...override, requestBody: body, requestMethod: 'POST' }
+
+    assert.equal(resolveProfileApiRequest('work', path, request).requestPath, `${path}?profile=writer`)
+    assert.equal(pathForRegistryBackendRequest(path, 'work', url, 'POST', body), `${path}?profile=writer`)
+  }
+})
+
+test('a remote alias cannot turn a source grant into a write to the launch profile', () => {
+  const url = { mode: 'remote', remoteKind: 'url', source: 'profile', remoteProfile: 'current' }
+  const request = { profileRemoteOverride: true, profileUrlOverride: true, backendProfile: 'current', requestMethod: 'PUT' }
+
+  assert.throws(() => resolveProfileApiRequest('work', '/api/config', request), /current/)
+  assert.throws(() => pathForRegistryBackendRequest('/api/config', 'work', url, 'PUT'), /current/)
+  assert.equal(pathForRegistryBackendRequest('/api/config?profile=other', 'work', url, 'PUT'), '/api/config?profile=other')
+})
+
 test('an isolated SSH backend names its profile on pending-memory review routes', () => {
   // A private `serve --isolated` runs as one profile, but a host with several
   // profiles still activates multi-profile hosting at boot: these handlers

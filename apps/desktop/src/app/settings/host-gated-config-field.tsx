@@ -7,6 +7,7 @@ import { useHostScopedQuery } from '../hooks/use-host-support'
 
 import { BrowserRealProfilePanel } from './browser-real-profile-panel'
 import { ConfigField, type ConfigFieldProps } from './config-field'
+import { DiscoveryFeedsField } from './discovery-feeds-field'
 
 type HostGatedFieldProps = ConfigFieldProps & {
   /** Saves dotted keys through the page's own draft (`ownedConfigWrites().runOwnedSave`). */
@@ -70,6 +71,7 @@ function TerminalBackendField({ onOwnedSave: _onOwnedSave, profile, ...props }: 
 
 const HOST_GATED_FIELDS: Record<string, ComponentType<HostGatedFieldProps>> = {
   'browser.use_real_profile': RealProfileField,
+  'cron.discovery_feeds': DiscoveryFeedsField,
   'terminal.backend': TerminalBackendField
 }
 

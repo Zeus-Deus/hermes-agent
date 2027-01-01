@@ -62,6 +62,22 @@ This withholds the instruction to propose jobs, starting with the next session. 
 
 It also stops new suggested automations (`/suggestions`) from being added on their own, for example when an installed skill offers a schedule or a plugin proposes one. The setting is read from the profile the suggestion would be saved to, at the moment it is saved, so an offer that started under another profile is not added after you switch. A value Hermes cannot read as on or off (`proactive: maybe`) counts as off until you fix it. `/suggestions catalog` still adds the starters you asked for, and pending suggestions stay listed.
 
+#### Quiet suggestions on Home
+
+**Settings → Chat → Behavior → Proactivity** controls suggestions for the selected agent. It's on by default. Turning it off doesn't cancel your routines. You don't need to choose a separate model.
+
+To look for new opportunities, paste a public website under **Public sources** and choose **Check site**. Hermes looks for a public RSS or Atom feed on the same site, without using your memories or model. Review the address, then choose **Add source**. You can also paste a direct feed address. Choose up to three sources (`cron.discovery_feeds`). Use only public HTTPS links you trust, not personal calendars or links containing access codes. Hermes doesn't follow redirects. Leave the list empty to skip discovery.
+
+For example, if Hermes remembers that you want to show a model without shipping it, a museum's call for photographs could be useful even if you never asked for a photography listing.
+
+When you return to an empty new chat in the redesigned app, Hermes can read those feeds and compare new posts with this agent's enabled built-in memories and user profile. The publisher receives a request for the feed, **not your notes**. Your selected model receives the saved notes and public excerpts. A review can cost money.
+
+**Model and reasoning** takes you to **Proactivity** in **Settings → Model → Auxiliary models**. Auto follows the profile's saved model, not a temporary chat selection. You can change the reasoning effort without pinning a model, or choose another provider and model just for this review. **Set to main** restores automatic model selection without changing your effort setting. These controls use `auxiliary.proactivity.provider`, `auxiliary.proactivity.model` and `auxiliary.proactivity.reasoning_effort`.
+
+Hermes checks at most once every six hours and starts at most one review per 24 hours. A match appears as one suggestion with its publisher, date and a quote. The article isn't independently verified. **Show related memory** reveals the saved note that led to the suggestion. **Draft a question** puts a question and the source link into an empty message box for you to edit. It doesn't send anything. You can also open the source yourself or dismiss the suggestion.
+
+Suggestions expire within a day, and posts older than a week aren't eligible. No suggestion opens a link on its own or starts a job. **This isn't a deadline monitor**: if you need a reminder while the app is closed, ask for a scheduled job.
+
 :::tip
 **Which model does a cron job run on?** Resolution at fire time is: per-job pin → `cron.model` in `config.yaml` → the main agent model from `hermes model`.
 

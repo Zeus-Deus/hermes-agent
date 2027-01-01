@@ -17,6 +17,7 @@ from typing import Any
 
 
 def _open(aux: Any, client: Any, kwargs: dict[str, Any], req: Any, task: str | None) -> Any:
+    aux._notify_aux_dispatch(task)
     if task == "moa_aggregator" and isinstance(client, aux.CodexAuxiliaryClient):
         # Responses-shim clients consume the stream internally and return a completed
         # object Relay's managed stream would iterate; the MoA facade wraps it as one chunk.

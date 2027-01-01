@@ -13,6 +13,7 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException
 
+from hermes_cli.config_defaults_auxiliary import AUX_AUTO_USES_MAIN, aux_effort_word
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_config import (
     _AUX_TASK_SLOTS, _UNSET, _apply_model_assignment_sync, _dashboard_code_skew_guard,
@@ -23,7 +24,7 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import ModelAssignment, MoaConfigPayload, MoaModelSlot
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
 from hermes_cli.config_worker_save import merge_partial_save
-from hermes_cli.web_routers._common import config_write_allowed_or_409, config_write_scope, http_failure
+from hermes_cli.web_routers._common import config_write_allowed_or_409, config_write_scope, destructive_profile, http_failure
 from hermes_cli.web_routers.save_gate import SAVE_GATE
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -300,8 +301,9 @@ def get_auxiliary_models(profile: Optional[str] = None):
                 provider = str(slot_cfg.get("provider", "auto") or "auto")
                 return {
                     "task": slot, "provider": provider,
+                    **({"auto_uses_main": True} if slot in AUX_AUTO_USES_MAIN else {}),
                     "model": str(slot_cfg.get("model", "") or ""), "base_url": base_url,
-                    "reasoning_effort": str(slot_cfg.get("reasoning_effort") or "") or None,
+                    "reasoning_effort": aux_effort_word(slot_cfg) or None,
                     # Lets the UI tell a free local/LAN pin from a forgotten paid-provider pin.
                     "local_endpoint": is_local_server(base_url, provider),
                 }
@@ -427,6 +429,17 @@ def set_moa_models(body: MoaConfigPayload, profile: Optional[str] = None):
             return {"ok": True, **normalized}
 
 
+def _assignment_profile(scope: str, task: str, body: Optional[str], query: Optional[str]) -> Optional[str]:
+    # Bulk changes include the review destination even when the picker hides that row.
+    if scope != "auxiliary" or (task not in ("", "__reset__") and task not in AUX_AUTO_USES_MAIN):
+        return body or query
+    names = {value.strip() for value in (body, query) if value and value.strip()}
+    # Unlike discovery routes, the shared model writer interprets 'current' as an alias.
+    if len(names) > 1 or any(name.lower() == "current" for name in names):
+        raise HTTPException(status_code=400, detail="Choose a specific profile for the review model.")
+    return destructive_profile(next(iter(names), None), "POST /api/model/set")
+
+
 @router.post("/api/model/set")
 async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = None):
     """Assign a model to the main slot or an auxiliary task slot. Writes
@@ -438,6 +451,7 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
 
     if scope not in {"main", "auxiliary"}:
         raise HTTPException(status_code=400, detail="scope must be 'main' or 'auxiliary'")
+    owner = _assignment_profile(scope, task, body.profile, profile)
 
     with http_failure("POST /api/model/set failed", 500, detail="Failed to save model assignment"):
         # #99859 (R2): the options picker already refuses on code skew; the WRITE path
@@ -470,7 +484,7 @@ async def set_model_assignment(body: ModelAssignment, profile: Optional[str] = N
             # settings-page autosave is in flight — hold the mutation lock. switch_model's
             # catalog fetches / endpoint probes are network I/O, so they run BEFORE the lock;
             # only load→apply→save holds it.
-            with _profile_scope(body.profile or profile):
+            with _profile_scope(owner):
                 # A managed install would silently skip save_config() below — including the
                 # auxiliary `__reset__` path — and still answer ok. Refuse inside the target
                 # profile's scope before preparing or writing anything.

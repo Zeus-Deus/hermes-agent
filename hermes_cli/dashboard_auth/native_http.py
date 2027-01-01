@@ -63,7 +63,7 @@ async def _check_profile_scope(request, profile_id):
     # Existing handlers select body.profile OR query.profile. Check every value,
     # including repeated query keys, rather than normalizing away a disagreement.
     path = request.url.path.rstrip('/')
-    current = not path.startswith(('/api/profiles/', '/api/cron/jobs', '/api/sessions',
+    current = not path.startswith(('/api/profiles/', '/api/cron/jobs', '/api/cron/discovery/', '/api/sessions',
                                    '/api/fs/download', '/api/fs/read-data-url', '/api/fs/stat',
                                    '/api/fs/rename'))
     for value in request.query_params.getlist('profile'):

@@ -1798,6 +1798,8 @@ export interface BackendUpdateCheckResponse {
 }
 
 export interface AuxiliaryTaskAssignment {
+  /** Auto with an empty model follows this profile's saved route, even as the main model changes. */
+  auto_uses_main?: boolean
   base_url: string
   /** Plugin tasks with `inherit_from` only: the route the task resolves to right now
    *  (the base slot's while this slot is unpinned). Absent on older backends. */

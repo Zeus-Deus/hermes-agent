@@ -834,6 +834,7 @@ export const jaOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      cron: { proactive: '先回りの提案', discoveryFeeds: '公開情報源（任意）' },
       'voice.voiceChatMode': '通話の種類',
       'voice.gptLive.model': 'GPT-Live モデル',
       'voice.gptLive.voice': 'GPT-Live の音声',
@@ -1035,6 +1036,10 @@ export const jaOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      cron: {
+        proactive: 'チャットとホームで次のステップを提案します。既存のルーティンは引き続き実行されます。',
+        discoveryFeeds: 'サイトを確認して、公開情報源を最大 3 件追加できます。ホームを開くと、1 日 1 回までモデルが新着記事を保存済みのメモリと照合します。料金が発生する場合があります。メモリはサイトに送信されません。'
+      },
       'voice.clientDirect':
         'このアプリがリモートマシンに接続しているとき、そのマシンの設定とキーを使って音声認識・音声合成プロバイダーを直接呼び出し、音声をマシン経由で送りません。オフにすると、すべての音声がマシンを経由します。',
       'stt.streaming': '話している間に文字を表示します（OpenAI、xAI、ElevenLabs）。失敗した場合は録音を使います。',

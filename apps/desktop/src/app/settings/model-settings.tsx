@@ -20,8 +20,7 @@ import {
   profileScopeKey,
   saveHermesConfig,
   saveMoaModels,
-  setEnvVar,
-  setModelAssignment
+  setEnvVar
 } from '@/hermes'
 import type {
   AuxiliaryModelsResponse,
@@ -61,10 +60,17 @@ import { SETTINGS_ROUTE } from '../routes'
 
 import {
   AUX_FOLLOW_BASE,
+  type AuxDraft,
+  auxDraftFor,
+  auxDraftReady,
+  auxDraftRoute,
   AuxFollowBaseButton,
   auxMainRoute,
+  AuxRouteFields,
   type AuxTaskMeta,
   AuxTaskRouteSummary,
+  savePickerAssignment,
+  useAuxiliaryAccess,
   useAuxTaskRows
 } from './aux-task-rows'
 import { CONTROL_TEXT } from './constants'
@@ -368,7 +374,7 @@ interface StaleAuxWarningProps {
   /** Offered only on the persistent variant — the post-switch notice announces
    *  a change that just happened and must not be silenced. */
   onDismiss?: () => void
-  onReset: () => void
+  onReset?: () => void
   slots: readonly StaleAuxAssignment[]
   taskLabel: (key: string) => string
 }
@@ -408,7 +414,7 @@ function StaleAuxWarning({ applying, onDismiss, onReset, slots, taskLabel }: Sta
         <span className="font-mono">{allSameProvider ? provider : m.staleAuxOtherProviders}</span>
         {m.staleAuxAfter}
       </span>
-      <Button disabled={applying} onClick={onReset} size="sm" variant="textStrong">
+      <Button disabled={!onReset || applying} onClick={onReset} size="sm" variant="textStrong">
         {m.resetAllToMain}
       </Button>
       {onDismiss && (
@@ -589,8 +595,7 @@ function MainModelDefaults({
 
 interface AuxiliaryModelsSectionProps {
   applying: boolean
-  auxDraft: { model: string; provider: string; reasoningEffort: string }
-  auxDraftProviderModels: readonly string[]
+  auxDraft: AuxDraft
   auxRows: AuxTaskMeta[]
   auxiliary: AuxiliaryModelsResponse | null
   auxiliaryTaskLabel: (key: string) => string
@@ -601,8 +606,8 @@ interface AuxiliaryModelsSectionProps {
   onAssign: (task: string, route: Omit<ModelAssignmentRequest, 'scope' | 'task'>) => void
   onBeginEdit: (task: string) => void
   onDismissStale: () => void
-  onReset: () => void
-  onSetDraft: Dispatch<SetStateAction<{ model: string; provider: string; reasoningEffort: string }>>
+  onReset?: () => void
+  onSetDraft: Dispatch<SetStateAction<AuxDraft>>
   onSetEditing: (task: null | string) => void
   persistentStaleAux: readonly StaleAuxAssignment[]
   providerOptions: readonly ModelOptionProvider[]
@@ -618,7 +623,6 @@ interface AuxiliaryModelsSectionProps {
 function AuxiliaryModelsSection({
   applying,
   auxDraft,
-  auxDraftProviderModels,
   auxiliary,
   auxiliaryTaskLabel,
   auxRows,
@@ -648,7 +652,7 @@ function AuxiliaryModelsSection({
     <SettingsGroup
       action={
         portal ? (
-          <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="secondary">
+          <Button disabled={!onReset || applying} onClick={onReset} size="sm" variant="secondary">
             {m.resetAllToMain}
           </Button>
         ) : undefined
@@ -660,7 +664,7 @@ function AuxiliaryModelsSection({
         <>
           <div className={cn('mb-2.5 flex items-center', subpage === undefined ? 'justify-between' : 'justify-end')}>
             {subpage === undefined && <SectionHeading icon={Cpu} title={m.auxiliaryTitle} />}
-            <Button disabled={!mainModel || applying} onClick={onReset} size="sm" variant="textStrong">
+            <Button disabled={!onReset || applying} onClick={onReset} size="sm" variant="textStrong">
               {m.resetAllToMain}
             </Button>
           </div>
@@ -700,7 +704,7 @@ function AuxiliaryModelsSection({
                         )}
                         <Button
                           disabled={!mainModel || applying}
-                          onClick={() => mainModel && onAssign(meta.key, auxMainRoute(mainModel, endpointForProvider))}
+                          onClick={() => mainModel && onAssign(meta.key, auxMainRoute(mainModel, endpointForProvider, current))}
                           size="sm"
                           variant={portal ? 'ghost' : 'text'}
                         >
@@ -720,32 +724,13 @@ function AuxiliaryModelsSection({
                   below={
                     isEditing && (
                       <div className="mt-2 grid gap-2 pt-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Select
-                            onValueChange={value => onSetDraft(prev => ({ ...prev, provider: value, model: '' }))}
-                            value={findCatalogProvider(providers, auxDraft.provider)?.slug ?? auxDraft.provider}
-                          >
-                            <SelectTrigger aria-label={`${copy.label} provider`} className={cn('min-w-32', CONTROL_TEXT)}>
-                              <SelectValue placeholder={m.provider} />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {providerOptions.map(provider => (
-                                <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
-                                  {provider.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <ModelSelect
-                            aria-label={`${copy.label} model`}
-                            className="min-w-48"
-                            models={auxDraftProviderModels}
-                            onValueChange={value => onSetDraft(prev => ({ ...prev, model: value }))}
-                            provider={findCatalogProvider(providers, auxDraft.provider)}
-                            providerSlug={auxDraft.provider}
-                            value={auxDraft.model}
-                          />
-                        </div>
+                        <AuxRouteFields
+                          current={current}
+                          draft={auxDraft}
+                          label={copy.label}
+                          options={providerOptions}
+                          setDraft={onSetDraft}
+                        />
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span className="text-muted-foreground">{m.reasoning}</span>
                           <Select
@@ -773,7 +758,7 @@ function AuxiliaryModelsSection({
                             {t.common.cancel}
                           </Button>
                           <Button
-                            disabled={!auxDraft.provider || !auxDraft.model || applying}
+                            disabled={!auxDraftReady(auxDraft, current) || applying}
                             onClick={() => onApplyDraft(meta.key)}
                             size="sm"
                           >
@@ -838,7 +823,8 @@ export function ModelSettings({
   const { reloadStatus: reloadMoaStatus, slotRow: moaSlotRow } = useMoaSlotRows(moaRead, scopeProfile, agentLayout, moaPendingSave)
   const [selectedProvider, setSelectedProvider] = useState('')
   const [selectedModel, setSelectedModel] = useState('')
-  const [auxiliary, setAuxiliary] = useState<AuxiliaryModelsResponse | null>(null)
+  const [inventory, setInventory] = useState<AuxiliaryModelsResponse | null>(null)
+  const { auxiliary, resetFor } = useAuxiliaryAccess(inventory, scopeProfile)
   const [moa, setMoa] = useState<MoaConfigResponse | null>(null)
   const [selectedMoaPreset, setSelectedMoaPreset] = useState('')
   const [newMoaPresetName, setNewMoaPresetName] = useState('')
@@ -849,7 +835,7 @@ export function ModelSettings({
   const [applying, setApplying] = useState(false)
   const [editingAuxTask, setEditingAuxTask] = useState<null | string>(null)
 
-  const [auxDraft, setAuxDraft] = useState<{ model: string; provider: string; reasoningEffort: string }>({
+  const [auxDraft, setAuxDraft] = useState<AuxDraft>({
     model: '',
     provider: '',
     reasoningEffort: '__inherit__'
@@ -943,7 +929,7 @@ export function ModelSettings({
           setCatalogProviders(modelOptions.providers || [])
         }
 
-        setAuxiliary(auxiliaryModels)
+        setInventory(auxiliaryModels)
         setMoa(moaModels)
 
         if (moaModels) {
@@ -984,6 +970,10 @@ export function ModelSettings({
     setSelectedProvider('')
     setSelectedModel('')
     setApiKeyDraft('')
+    setApplying(false)
+    setSwitchStaleAux([])
+    setEditingAuxTask(null)
+    setInventory(null)
     void refresh({ replaceSelection: true })
     reloadMoaStatus()
   })
@@ -1027,11 +1017,6 @@ export function ModelSettings({
   useEffect(() => {
     setApiKeyDraft('')
   }, [selectedProvider])
-
-  const auxDraftProviderModels = useMemo(
-    () => findCatalogProvider(providers, auxDraft.provider)?.models ?? [],
-    [auxDraft.provider, providers]
-  )
 
   const modelsForProvider = useCallback(
     (provider: string) => findCatalogProvider(providers, provider)?.models ?? [],
@@ -1336,16 +1321,19 @@ export function ModelSettings({
     setError('')
 
     try {
-      const result = await setMainModelAssignment(
-        {
-          model: selectedModel,
-          provider: selectedProvider,
-          ...(selectedProviderRow?.api_url ? { base_url: selectedProviderRow.api_url } : {})
-        },
-        scopeProfile
-      )
+      const request = {
+        model: selectedModel,
+        provider: selectedProvider,
+        ...(selectedProviderRow?.api_url ? { base_url: selectedProviderRow.api_url } : {})
+      }
+      // A reset can restore inheritance while this write is pending, even if the cached
+      // reviewer was pinned. Only an older server without the slot is independent.
+      const reviews = !inventory || inventory.tasks.some(row => row.task === 'proactivity')
+      const result = reviews
+        ? await savePickerAssignment({ ...request, scope: 'main' }, scopeProfile, () => profileEpoch.current !== epoch)
+        : await setMainModelAssignment(request, scopeProfile)
 
-      if (profileEpoch.current !== epoch) {
+      if (!result || profileEpoch.current !== epoch) {
         return
       }
 
@@ -1365,12 +1353,17 @@ export function ModelSettings({
 
       await refresh()
     } catch (err) {
-      setCaughtError(err, m.loadFailed)
+      if (profileEpoch.current === epoch) {
+        setCaughtError(err, m.loadFailed)
+      }
     } finally {
-      setApplying(false)
+      if (profileEpoch.current === epoch) {
+        setApplying(false)
+      }
     }
   }, [
     editsActiveAgent,
+    inventory,
     m,
     onMainModelChanged,
     refresh,
@@ -1397,94 +1390,61 @@ export function ModelSettings({
 
   const assignAuxiliary = useCallback(
     async (task: string, route: Omit<ModelAssignmentRequest, 'scope' | 'task'>) => {
+      const epoch = profileEpoch.current
+      const isStale = () => profileEpoch.current !== epoch
+
       setApplying(true)
       setError('')
 
       try {
-        await setModelAssignment({ ...route, scope: 'auxiliary', task }, scopeProfile)
+        const saved = await savePickerAssignment({ ...route, task, scope: 'auxiliary' }, scopeProfile, isStale)
+
+        if (!saved || isStale()) {
+          return
+        }
+
+        if (task === '__reset__') {
+          setSwitchStaleAux([])
+        }
+
+        setEditingAuxTask(current => current === task || task === '__reset__' ? null : current)
         await refresh()
       } catch (err) {
-        setCaughtError(err, m.loadFailed)
+        if (!isStale()) {
+          setCaughtError(err, m.loadFailed)
+        }
       } finally {
-        setApplying(false)
+        if (!isStale()) {
+          setApplying(false)
+        }
       }
     },
     [m.loadFailed, refresh, scopeProfile, setCaughtError]
   )
 
   const applyAuxiliaryDraft = useCallback(
-    async (task: string) => {
-      if (!auxDraft.provider || !auxDraft.model) {
-        return
-      }
+    (task: string) => {
+      const current = auxiliary?.tasks.find(entry => entry.task === task)
 
-      setApplying(true)
-      setError('')
-
-      try {
-        await setModelAssignment(
-          {
-            model: auxDraft.model,
-            provider: auxDraft.provider,
-            reasoning_effort: auxDraft.reasoningEffort === '__inherit__' ? null : auxDraft.reasoningEffort,
-            scope: 'auxiliary',
-            task,
-            ...endpointForProvider(auxDraft.provider)
-          },
-          scopeProfile
-        )
-        setEditingAuxTask(null)
-        await refresh()
-      } catch (err) {
-        setCaughtError(err, m.loadFailed)
-      } finally {
-        setApplying(false)
+      if (auxDraftReady(auxDraft, current)) {
+        void assignAuxiliary(task, {
+          ...auxDraftRoute(auxDraft, current, endpointForProvider),
+          reasoning_effort: auxDraft.reasoningEffort === '__inherit__' ? null : auxDraft.reasoningEffort
+        })
       }
     },
-    [auxDraft, endpointForProvider, m.loadFailed, refresh, scopeProfile, setCaughtError]
+    [assignAuxiliary, auxDraft, auxiliary, endpointForProvider]
   )
 
   const beginAuxiliaryEdit = useCallback(
     (task: string) => {
       const current = auxiliary?.tasks.find(entry => entry.task === task)
 
-      const initialProvider =
-        current?.provider && current.provider !== 'auto' ? current.provider : (mainModel?.provider ?? '')
-
-      const initialModel = current?.model || mainModel?.model || ''
-      const initialReasoningEffort = current?.reasoning_effort === 'persistent' ? '__inherit__' : (current?.reasoning_effort ?? '__inherit__')
-      setAuxDraft({ provider: initialProvider, model: initialModel, reasoningEffort: initialReasoningEffort })
+      setAuxDraft(auxDraftFor(current, mainModel))
       setEditingAuxTask(task)
     },
     [auxiliary, mainModel]
   )
-
-  const resetAuxiliaryModels = useCallback(async () => {
-    if (!mainModel) {
-      return
-    }
-
-    setApplying(true)
-    setError('')
-
-    try {
-      await setModelAssignment(
-        {
-          model: mainModel.model,
-          provider: mainModel.provider,
-          scope: 'auxiliary',
-          task: '__reset__'
-        },
-        scopeProfile
-      )
-      setSwitchStaleAux([])
-      await refresh()
-    } catch (err) {
-      setCaughtError(err, m.loadFailed)
-    } finally {
-      setApplying(false)
-    }
-  }, [m.loadFailed, mainModel, refresh, scopeProfile, setCaughtError])
 
   const recycleStaleBackend = useCallback(async () => {
     setRestartingBackend(true)
@@ -1525,7 +1485,8 @@ export function ModelSettings({
     </div>
   )
 
-  const staleAux = { applying, onReset: () => void resetAuxiliaryModels(), taskLabel: auxiliaryTaskLabel }
+  const onReset = resetFor(mainModel, assignAuxiliary)
+  const staleAux = { applying, onReset, taskLabel: auxiliaryTaskLabel }
 
   const mainNotices = (
     <>
@@ -1587,7 +1548,6 @@ export function ModelSettings({
           <AuxiliaryModelsSection
             applying={applying}
             auxDraft={auxDraft}
-            auxDraftProviderModels={auxDraftProviderModels}
             auxiliary={auxiliary}
             auxiliaryTaskLabel={auxiliaryTaskLabel}
             auxRows={auxRows}
@@ -1598,7 +1558,7 @@ export function ModelSettings({
             onAssign={(task, route) => void assignAuxiliary(task, route)}
             onBeginEdit={beginAuxiliaryEdit}
             onDismissStale={dismissPersistentAux}
-            onReset={() => void resetAuxiliaryModels()}
+            onReset={onReset}
             onSetDraft={setAuxDraft}
             onSetEditing={setEditingAuxTask}
             persistentStaleAux={persistentStaleAux}

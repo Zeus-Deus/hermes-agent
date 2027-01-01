@@ -7,7 +7,9 @@ Split out of ``hermes_cli/main.py``. Names that still live in main are imported 
 import contextlib
 
 from typing import Optional
+from hermes_cli.config_defaults_auxiliary import AUX_AUTO_USES_MAIN, aux_effort_word
 from hermes_cli.model_setup_flows_common import _ask, _ensure_dict_section, _print_numbered, _radiolist, _say
+from hermes_cli.providers import custom_provider_slug
 
 
 def _is_profile_api_key_provider(provider_id: str) -> bool:
@@ -64,6 +66,7 @@ _AUX_TASKS: list[tuple[str, str, str]] = [
     ("kanban_decomposer", "Kanban decomposer", "task decomposition"),
     ("profile_describer", "Profile describer", "auto profile descriptions"),
     ("curator", "Curator", "skill-usage review pass"),
+    ("proactivity", "Proactivity", "match public feed updates to saved context"),
     ("group_router", "Group router", "who answers in auto-routed Group Chats")]
 
 # Special non-auxiliary task surfaced in the same picker: subagent delegation. Routing lives
@@ -95,7 +98,7 @@ def _format_aux_current(task_cfg: dict) -> str:
     base_url = str(task_cfg.get("base_url") or "").strip()
     provider = str(task_cfg.get("provider") or "auto").strip() or "auto"
     model = str(task_cfg.get("model") or "").strip()
-    effort = _aux_effort_word(task_cfg)
+    effort = aux_effort_word(task_cfg)
     suffix = (f" · {model}" if model else "") + (f" · {effort}" if effort else "")
     if base_url:
         return f"custom ({_short_url(base_url)})" + suffix
@@ -104,14 +107,6 @@ def _format_aux_current(task_cfg: dict) -> str:
     if model:
         return f"{provider}{suffix}"
     return provider + suffix
-
-
-def _aux_effort_word(task_cfg: dict) -> str:
-    """The stored ``reasoning_effort`` as a display word ("" = provider default; YAML False = "none")."""
-    raw = task_cfg.get("reasoning_effort") if isinstance(task_cfg, dict) else None
-    if raw is False:
-        return "none"
-    return str(raw or "").strip().lower()
 
 
 def _delegation_cfg_as_task(cfg: dict) -> dict:
@@ -192,9 +187,11 @@ def _aux_task_takes_reasoning(task: str) -> bool:
 def _prompt_aux_reasoning_effort(task: str, current: str) -> Optional[str]:
     """Effort step for an aux task: a level, "none", "" (provider default / inherit parent), or None to
     keep current. The empty-value row is "Inherit parent" for delegation (a child inherits the parent's
-    effort; wording from #105431 by @fangliquanflq) and "Provider default" for aux tasks."""
+    effort; wording from #105431 by @fangliquanflq), otherwise the profile or provider default."""
     from hermes_constants import VALID_REASONING_EFFORTS
     label = "Inherit parent" if task == _DELEGATION_TASK_KEY else "Provider default"
+    if task in AUX_AUTO_USES_MAIN:
+        label = "Inherit profile effort"
     # No route here to vouch for GPT-6.3 Astra's ``persistent``: it is offered with a model pick only.
     return _prompt_reasoning_effort_selection(
         [lv for lv in VALID_REASONING_EFFORTS if lv != "persistent"], current_effort=current, default_label=label)
@@ -245,9 +242,9 @@ def _aux_config_menu() -> None:
         _say("", "  Auxiliary models — side-task routing", "",
              "  Side tasks (vision, compression, title generation, etc.) default",
              '  to your main chat model.  "auto" means "use my main model" —',
-             "  Hermes only falls back to a lightweight backend (OpenRouter,",
-             "  Nous Portal) if the main model is unavailable.  Override a",
-             "  task below if you want it pinned to a specific provider/model.", "")
+             "  Some tasks can use a lightweight fallback if the main model",
+             "  is unavailable. Proactivity never switches providers on failure.",
+             "  Choose a task below to pin a specific provider and model.", "")
 
         menu_tasks = _all_aux_tasks() + [(_DELEGATION_TASK_KEY, _DELEGATION_TASK_NAME, _DELEGATION_TASK_DESC)]
         name_col = max(len(name) for _, name, _ in menu_tasks) + 2
@@ -273,6 +270,14 @@ def _aux_config_menu() -> None:
         _aux_select_for_task(key)
 
 
+def _proactivity_picker_row(row: dict) -> dict:
+    # Pin the config key before formatting drops provenance. A bare key may become a
+    # built-in alias after removal. The profile's direct URL is a separate model-config row.
+    if row.get("is_user_defined") and row.get("source") == "user-config" and row.get("api_url"):
+        return {**row, "slug": custom_provider_slug(row["slug"])}
+    return row
+
+
 def _aux_select_for_task(task: str) -> None:
     """Pick a provider + model for one aux task and persist it. Rows come from
     ``build_aux_picker_rows()`` (shared substrate): only already-configured providers appear."""
@@ -295,6 +300,10 @@ def _aux_select_for_task(task: str) -> None:
     # (slug, label, models); "auto" always first
     auto_marker = "  ← current" if current_provider == "auto" and not current_base_url else ""
     auto_label = "auto (inherit main agent)" if task == _DELEGATION_TASK_KEY else "auto (recommended)"
+    if task in AUX_AUTO_USES_MAIN:
+        auto_label = "auto (follow profile model, no fallback)"
+    if task == "proactivity":
+        providers = [_proactivity_picker_row(row) for row in providers]
     entries: list[tuple[str, str, list[str]]] = [("__auto__", f"{auto_label}{auto_marker}", [])]
     entries.extend(format_aux_picker_entries(providers, current_provider=current_provider,
                                              current_base_url=current_base_url))
@@ -310,12 +319,31 @@ def _aux_select_for_task(task: str) -> None:
     if slug == "__back__":
         return
     if slug == "__auto__":
-        _save_aux_choice(task, provider="auto", model="", base_url="", api_key="", reasoning_effort="")
-        print(f"{display_name}: reset to auto.")
+        effort = _prompt_aux_reasoning_effort(task, aux_effort_word(task_cfg)) if task in AUX_AUTO_USES_MAIN else ""
+        _save_aux_choice(task, provider="auto", reasoning_effort=effort)
+        print(f"{display_name}: set to auto.")
     elif slug == "__custom__":
         _aux_flow_custom_endpoint(task, task_cfg)
     else:
-        _aux_flow_provider_model(task, slug, models, current_model, current_effort=_aux_effort_word(task_cfg))
+        _aux_flow_provider_model(task, slug, models, current_model, current_effort=aux_effort_word(task_cfg))
+
+
+def _ask_aux_model(task: str, current: str = "", *, direct: bool = False) -> Optional[str]:
+    # A private review cannot let an endpoint select an unspecified model.
+    required = task in AUX_AUTO_USES_MAIN
+    if direct:
+        label = "Model slug" if required else "Model slug (optional)"
+        prompt = f"{label} [{current}]: " if current else f"{label}: "
+    else:
+        prompt = "Model: " if required else "Model (blank = use provider default): "
+    answer = _ask(prompt, cancel_msg="")
+    if answer is None:
+        return None
+    model = answer or current
+    if required and not model:
+        print("A model is required for this task. No change.")
+        return None
+    return model
 
 
 def _aux_flow_provider_model(task: str, provider_slug: str, curated_models: list,
@@ -334,8 +362,8 @@ def _aux_flow_provider_model(task: str, provider_slug: str, curated_models: list
     # _prompt_model_selection supports "Enter custom model name" and cancel; with no curated
     # list (rare) fall back to a raw input prompt.
     if not model_list:
-        _say(f"No curated model list for {provider_slug}.", "Enter a model slug manually (blank = use provider default):")
-        selected = _ask("Model: ", cancel_msg="")
+        _say(f"No curated model list for {provider_slug}. Enter a model slug manually.")
+        selected = _ask_aux_model(task)
         if selected is None:
             return
     else:
@@ -370,15 +398,13 @@ def _aux_flow_custom_endpoint(task: str, task_cfg: dict) -> None:
     if not url:
         print("No URL provided. No change.")
         return
-    model = _ask(f"Model slug (optional) [{current_model}]: " if current_model else "Model slug (optional): ",
-                 cancel_msg="")
+    model = _ask_aux_model(task, current_model, direct=True)
     if model is None:
         return
-    model = model or current_model
     api_key = _ask("API key (optional, blank = use OPENAI_API_KEY): ", secret=True, cancel_msg="")
     if api_key is None:
         return
-    effort = (_prompt_aux_reasoning_effort(task, _aux_effort_word(task_cfg))
+    effort = (_prompt_aux_reasoning_effort(task, aux_effort_word(task_cfg))
               if _aux_task_takes_reasoning(task) else None)
 
     try:

@@ -737,9 +737,17 @@ export interface ProfileBackendRoute {
   scopePath: boolean
 }
 
-const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
+// Settings must read the same profile that receives its source grants and model choices.
+const PROFILE_SETTINGS_ROUTES = new Set([
   'GET /api/config',
   'PUT /api/config',
+  'GET /api/model/auxiliary',
+  'GET /api/model/info',
+  'GET /api/model/options'
+])
+
+const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
+  ...PROFILE_SETTINGS_ROUTES,
   'GET /api/config/raw',
   'PUT /api/config/raw',
   'GET /api/config/schema',
@@ -747,11 +755,8 @@ const LOCAL_PRIMARY_SCOPED_ROUTES = new Set([
   'GET /api/env',
   'PUT /api/env',
   'POST /api/env/reveal',
-  'GET /api/model/auxiliary',
-  'GET /api/model/info',
   'GET /api/model/moa',
   'PUT /api/model/moa',
-  'GET /api/model/options',
   'POST /api/model/set',
   'GET /api/skills',
   'GET /api/skills/content',
@@ -1057,9 +1062,10 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
  */
 function pathWithGlobalRemoteProfile(path, profile, opts: ProfileRouteOptions = {}) {
   const translated = translateSelfProfileQuery(path, profile, opts.backendProfile)
+  const settings = profileSettingsPath(translated, profile, opts)
 
-  if (translated !== path) {
-    return translated
+  if (settings !== null || translated !== path) {
+    return settings ?? translated
   }
 
   // A v1 per-profile SSH override runs one serve, but a host with several
@@ -1190,6 +1196,8 @@ export interface RegistryBackendRequestScope {
   profile?: null | string
   remoteKind?: string
   remoteProfile?: null | string
+  /** Original Desktop label of a primary's per-profile override, before a caller joins it. */
+  remoteProfileLabel?: string
   sharedPrimary?: boolean
   sharedRemote?: boolean
   source?: string
@@ -1242,6 +1250,81 @@ const SSH_EXPLICIT_PROFILE_PATTERNS: ReadonlyArray<RegExp> = [
   /^POST \/api\/skills\/hub\/(?:review|confirm|install|uninstall|update|update-one)$/
 ]
 
+// An omitted task writes every auxiliary slot, including the reviewer.
+function assignsReviewer(body: unknown): boolean {
+  const assignment = body as { scope?: unknown; task?: unknown } | null | undefined
+
+  if (typeof assignment?.scope !== 'string' || assignment.scope.trim().toLowerCase() !== 'auxiliary') {
+    return false
+  }
+
+  const { task } = assignment
+
+  return task === undefined ||
+    (typeof task === 'string' && ['', '__reset__', 'proactivity'].includes(task.trim().toLowerCase()))
+}
+
+/** A URL override may serve many profiles. SSH launches as its named profile,
+ * but the reviewer still requires an explicit owner even on a private backend. */
+function profileSettingsPath(path: string, profile: string | null | undefined, opts: ProfileRouteOptions) {
+  const route = `${(opts.requestMethod || 'GET').toUpperCase()} ${String(path).split(/[?#]/, 1)[0]}`
+  const remote = opts.profileSshOverride || opts.profileUrlOverride
+
+  if (route === 'POST /api/model/set') {
+    if (!opts.profileUrlOverride && !assignsReviewer(opts.requestBody)) {
+      return null
+    }
+  } else if (!remote || !PROFILE_SETTINGS_ROUTES.has(route)) {
+    return null
+  }
+
+  // A plugin launcher serves one sandbox and refuses its Desktop label.
+  if (opts.profileRemoteOverride && !remote) {
+    return path
+  }
+
+  return scopeSettingsOwner(path, profile, connectionScopeKey(opts.backendProfile) || connectionScopeKey(profile))
+}
+
+function scopeSettingsOwner(path: string, profile: string | null | undefined, owner: string | null) {
+  const scoped = pathWithProfileScope(path, owner)
+
+  // These settings handlers interpret `current` as the launch home, not a literal alias target.
+  if (owner?.toLowerCase() === 'current' && owner !== profile &&
+      new URL(scoped, 'http://hermes.local').searchParams.get('profile')?.toLowerCase() === 'current') {
+    throw new Error('Choose a specific remote profile instead of the current alias.')
+  }
+
+  return scoped
+}
+
+/** A reused registry SSH pin is published as `default`; a profile override belongs only to its boot label.
+ * Other riders of the same primary still address profiles in the gateway's own namespace. */
+function mappedPrimaryPath(path: string, profile: string, backend: RegistryBackendRequestScope, method?: string) {
+  const registryPin = backend.remoteKind === 'ssh' && (backend.remoteProfile || backend.source === 'registry')
+  const label = registryPin ? 'default' : backend.remoteProfileLabel
+  const owner = connectionScopeKey(backend.remoteProfile) || connectionScopeKey(backend.ssh?.remoteProfile)
+
+  if (!owner || !label || label !== profile || backend.launcher) {
+    return null
+  }
+
+  const route = `${(method || 'GET').toUpperCase()} ${String(path).split(/[?#]/, 1)[0]}`
+  const translated = translateSelfProfileQuery(path, profile, owner)
+
+  if (PROFILE_SETTINGS_ROUTES.has(route) || route === 'POST /api/model/set') {
+    return scopeSettingsOwner(translated, profile, owner)
+  }
+
+  // Discovery uses literal profile names, including `current`.
+  if (/^POST \/api\/cron\/discovery\/(?:check|feed|[^/]+\/dismiss)$/.test(route) ||
+      /^GET \/api\/cron\/discovery\/[^/]+\/(?:memory|source)$/.test(route)) {
+    return pathWithProfileScope(translated, owner)
+  }
+
+  return null
+}
+
 function needsExplicitProfileScope(path, method?: string | null): boolean {
   let pathname
 
@@ -1271,20 +1354,40 @@ function pathForRegistryBackendRequest(
   method?: string,
   body?: unknown
 ) {
-  if (backend.sharedRemote || backend.sharedPrimary || backend.mode === 'local') {
+  if (backend.sharedRemote || backend.mode === 'local') {
     return pathWithProfileScope(path, profile, method)
+  }
+
+  const caller = connectionScopeKey(profile) || connectionScopeKey(backend.profile) || 'default'
+
+  if (backend.sharedPrimary || (backend.remoteProfileLabel && isUrlOverrideBackend(backend))) {
+    const mapped = mappedPrimaryPath(path, caller, backend, method)
+
+    return mapped ?? (backend.sharedPrimary
+      ? pathWithProfileScope(path, profile, method)
+      : pathNamingChatProfile(path, profile, body))
   }
 
   // A reused primary SSH backend carries the alias only on its live `ssh` block.
   const remoteProfile = connectionScopeKey(backend.remoteProfile) || connectionScopeKey(backend.ssh?.remoteProfile)
   const translated = translateSelfProfileQuery(path, profile, remoteProfile)
+  const ssh = backend.remoteKind === 'ssh' || backend.mode === 'ssh'
+  const settings = profileSettingsPath(translated, caller, {
+    backendProfile: remoteProfile,
+    profileRemoteOverride: Boolean(backend.launcher),
+    profileSshOverride: ssh,
+    profileUrlOverride: isUrlOverrideBackend(backend),
+    requestBody: body,
+    requestMethod: method
+  })
+
+  if (settings !== null) {
+    return settings
+  }
+
   const scoped =
-    (backend.remoteKind === 'ssh' || backend.mode === 'ssh') && needsExplicitProfileScope(translated, method)
-      ? pathWithProfileScope(
-          translated,
-          remoteProfile || connectionScopeKey(profile) || connectionScopeKey(backend.profile) || 'default',
-          method
-        )
+    ssh && needsExplicitProfileScope(translated, method)
+      ? pathWithProfileScope(translated, remoteProfile || caller, method)
       : translated
 
   return isUrlOverrideBackend(backend) ? pathNamingChatProfile(scoped, remoteProfile || profile, body) : scoped

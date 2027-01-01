@@ -625,6 +625,22 @@ describe('useComposerDraft — same-draft scope rekey preserves only the focused
     }
   }
 
+  it('will not replace live typing or a new chat when a suggested draft arrives late', () => {
+    const view = renderDraft('lineage-root')
+    const offer = view.draft.offerDraft
+    const editor = view.draft.editorRef.current!
+
+    editor.textContent = 'not mirrored yet'
+    act(() => offer('a suggestion'))
+    expect(composerPlainText(editor)).toBe('not mirrored yet')
+    editor.textContent = ''
+    act(() => view.rerender('runtime-tip'))
+    act(() => offer('from the previous chat'))
+    expect(composerPlainText(editor)).toBe('')
+    act(() => view.draft.offerDraft('a suggestion for this chat'))
+    expect(composerPlainText(editor)).toBe('a suggestion for this chat')
+  })
+
   it('keeps the caret when reconciliation rekeys an unchanged focused draft', () => {
     stashSessionDraft('lineage-root', 'alpha beta', [])
     stashSessionDraft('runtime-tip', 'alpha beta', [])

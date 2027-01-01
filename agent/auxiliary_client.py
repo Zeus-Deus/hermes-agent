@@ -336,8 +336,10 @@ def _notify_aux_progress() -> None:
     _tick_hook(_aux_progress, "progress")
 
 
-def _notify_aux_dispatch() -> None:
-    """Record an actual provider dispatch without claiming response progress."""
+def _notify_aux_dispatch(task: Optional[str] = None) -> None:
+    """Enforce any one-shot permission before the SDK call, independently of observer hooks."""
+    if not admit_auxiliary_attempt(task):
+        raise AuxiliaryExplicitCancellation()
     _tick_hook(_aux_dispatch, "dispatch")
 
 
@@ -1310,34 +1312,6 @@ class _CodexStreamGuard:
             _close_quietly(self._client, "owner-thread close after timeout failed")
 
 
-def _responses_fields_from_extra_body(extra_body: Any, model: str, host: str, route: Any, is_xai: bool) -> dict[str, Any]:
-    """Responses fields carried by chat ``extra_body``; Codex rejects max_output_tokens/temperature (400), so neither maps."""
-    if not isinstance(extra_body, dict):
-        return {}
-    fields: dict[str, Any] = {}
-    # service_tier (fast mode) is a top-level Responses field; xAI's endpoint rejects it.
-    service_tier = extra_body.get("service_tier")
-    if isinstance(service_tier, str) and service_tier.strip() and not is_xai:
-        fields["service_tier"] = service_tier.strip()
-    if isinstance(extra_body.get("provider"), dict):
-        fields["extra_body"] = {"provider": dict(extra_body["provider"])}
-    reasoning_cfg = extra_body.get("reasoning")
-    if isinstance(reasoning_cfg, dict):
-        # Shared per-model vocabulary with the main transport ("minimal"/"ultra" clamp to a listed level; ``()`` = no
-        # ``reasoning`` field at all, #76255); ``enabled: False`` is ``effort: none`` where listed (#75227).
-        from agent.reasoning_effort import clamp_effort
-        from agent.transports.codex import _codex_efforts_for_route
-        supported = _codex_efforts_for_route(model, host, is_codex_backend=route.is_codex_backend)
-        if supported and reasoning_cfg.get("enabled") is not False:
-            # Truthy-only: Codex 400s on e.g. {"effort": null}, so falsy → default.
-            effort = clamp_effort(reasoning_cfg.get("effort") or "medium", supported)
-            fields["reasoning"] = {"effort": effort, "summary": "auto"}
-            fields["include"] = ["reasoning.encrypted_content"]
-        elif "none" in supported and not is_xai:
-            fields["reasoning"] = {"effort": "none"}
-    return fields
-
-
 class _CodexCompletionsAdapter:
     """Drop-in shim routing chat.completions.create() kwargs through Codex Responses streaming."""
 
@@ -1347,6 +1321,7 @@ class _CodexCompletionsAdapter:
 
     def _build_responses_kwargs(self, kwargs: dict[str, Any]) -> tuple[dict[str, Any], str, Any]:
         """chat.completions kwargs → Responses API kwargs, ``(resp_kwargs, model, timeout)``; mirrors codex.py::build_kwargs."""
+        from agent.auxiliary_wire import responses_fields
         from agent.codex_responses_adapter import (
             _chat_messages_to_responses_input,
             _classify_responses_issuer,
@@ -1428,7 +1403,7 @@ class _CodexCompletionsAdapter:
             resp_kwargs["timeout"] = timeout
         if isinstance(kwargs.get("extra_headers"), dict) and kwargs["extra_headers"]:
             resp_kwargs["extra_headers"] = dict(kwargs["extra_headers"])
-        resp_kwargs.update(_responses_fields_from_extra_body(kwargs.get("extra_body"), model, host, route, is_xai))
+        resp_kwargs.update(responses_fields(kwargs, model, host, route))
         if wire_tools:
             resp_kwargs["tools"] = wire_tools
         if wire_aliases:
@@ -5923,7 +5898,8 @@ def _resolve_task_provider_model(
     if provider:
         return provider, resolved_model, base_url, api_key, resolved_api_mode
     if cfg_base_url and cfg_api_key:
-        kept = cfg_provider if (cfg_provider and cfg_provider.strip().lower() in _LOCAL_SERVER_ALIASES) else "custom"
+        named_review = task == "proactivity" and (cfg_provider or "").startswith("custom:")
+        kept = cfg_provider if cfg_provider and (named_review or cfg_provider.lower() in _LOCAL_SERVER_ALIASES) else "custom"
         return kept, resolved_model, cfg_base_url, cfg_api_key, resolved_api_mode
     if cfg_base_url and cfg_provider and cfg_provider != "auto":
         # base_url without api_key: keep the provider so it can resolve credentials from env
@@ -5944,7 +5920,7 @@ _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 
 # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
 # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
-from agent.auxiliary_task_config import _get_auxiliary_task_config
+from agent.auxiliary_task_config import _get_auxiliary_task_config, admit_auxiliary_attempt
 
 
 class CompressionFastLane(NamedTuple):
@@ -6263,7 +6239,7 @@ def _forwards_max_tokens(provider: str, provider_norm: str, model: str, effectiv
         or _nous_on_messages_wire(provider_norm, model)
         or provider_norm in _NVIDIA_PROVIDER_NAMES
         or base_url_host_matches(effective_base, "integrate.api.nvidia.com")
-        or str(task) in ("moa_reference", "background_review")
+        or str(task) in ("moa_reference", "background_review", "proactivity")
         or _is_gemini_native_route(provider_norm, effective_base)
         or provider_norm == "openrouter"
         or base_url_host_matches(effective_base, "openrouter.ai")
@@ -6787,7 +6763,7 @@ def _create_with_progress_once(
 
 def _dispatch_chat(client, kwargs, task, force_stream, provider, clock):
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
-    _notify_aux_dispatch()
+    _notify_aux_dispatch(task)
     # Dispatch alone is not forward progress: a 401/retry/fallback dispatch must not
     # reset the compression inactivity fence, or a zero-output attempt runs to the
     # total ceiling instead of idling out (#114938). Progress ticks only for
@@ -6814,7 +6790,7 @@ def _dispatch_chat(client, kwargs, task, force_stream, provider, clock):
                      task or "call", exc)
         chunks = _STREAM_REJECTED
     if chunks is _STREAM_REJECTED:
-        _notify_aux_dispatch()
+        _notify_aux_dispatch(task)
         response = client.chat.completions.create(**kwargs)
         _notify_aux_provider_response()
         return response
@@ -7022,7 +6998,7 @@ async def _acreate_with_progress(
 
 async def _adispatch_chat(client, kwargs, task, force_stream, provider, clock):
     kwargs = bypass_chat_sdk_request_transform(kwargs, client)
-    _notify_aux_dispatch()
+    _notify_aux_dispatch(task)
     # Same contract as the sync twin (#114938): dispatch alone is not progress.
     if (not _aux_progress_active() and not force_stream) or _async_client_streams_internally(client):
         response = await client.chat.completions.create(**kwargs)
@@ -7045,7 +7021,7 @@ async def _adispatch_chat(client, kwargs, task, force_stream, provider, clock):
                      task or "call", exc)
         chunks = _STREAM_REJECTED
     if chunks is _STREAM_REJECTED:
-        _notify_aux_dispatch()
+        _notify_aux_dispatch(task)
         response = await client.chat.completions.create(**kwargs)
         _notify_aux_provider_response()
         return response
@@ -7070,18 +7046,25 @@ def _resolve_call_client(
     task: Optional[str], *, provider: Optional[str], model: Optional[str], base_url: Optional[str],
     api_key: Optional[str], resolved_provider: str, resolved_model: Optional[str],
     resolved_base_url: Optional[str], resolved_api_key: Optional[str],
-    resolved_api_mode: Optional[str], main_runtime: Optional[dict[str, Any]], async_mode: bool,
+    resolved_api_mode: Optional[str], main_runtime: Optional[dict[str, Any]], async_mode: bool, fallback: bool,
 ) -> _ResolvedAuxRoute:
     """Resolve the client for one aux call: vision chain, or cached text client with the
     explicit-provider fallback_chain / auto-chain rescue; RuntimeError when nothing is configured."""
     effective_provider = resolved_provider
-    if task == "vision":
+    if task == "proactivity" and resolved_provider.startswith("custom:"):
+        # The review has already bound one named account. Build it from that snapshot, not
+        # cached headers, an alias's pool or a dedicated login (e.g. custom:codex).
+        _validate_proxy_env_urls()
+        req = _ResolveRequest(resolved_provider, resolved_provider, resolved_model, async_mode, False,
+                              resolved_base_url, resolved_api_key, resolved_api_mode, main_runtime, False, task)
+        client, final_model = _resolve_named_custom_branch(req) or (None, None)
+    elif task == "vision":
         effective_provider, client, final_model = resolve_vision_provider_client(
             provider=resolved_provider if resolved_provider != "auto" else provider,
             model=resolved_model or model, base_url=resolved_base_url or base_url,
             api_key=resolved_api_key or api_key, async_mode=async_mode, main_runtime=main_runtime,
         )
-        if client is None and resolved_provider != "auto" and not resolved_base_url:
+        if client is None and fallback and resolved_provider != "auto" and not resolved_base_url:
             logger.warning("Vision provider %s unavailable, falling back to auto vision backends",
                            resolved_provider)
             effective_provider, client, final_model = resolve_vision_provider_client(
@@ -7095,7 +7078,8 @@ def _resolve_call_client(
             api_key=resolved_api_key, api_mode=resolved_api_mode, main_runtime=main_runtime,
             task=task)
         effective_provider = _effective_provider_for_client(client, resolved_provider)
-        if client is None:
+        # A caller that opted out of fallback must not switch accounts before its first request either.
+        if client is None and fallback:
             # Explicit provider with no credentials: honor the task fallback_chain before
             # raising (fallback entries may use OAuth / credential-pool auth).
             _explicit = (resolved_provider or "").strip().lower()
@@ -7147,7 +7131,7 @@ def _prepare_aux_request(
     temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     timeout: Optional[float], extra_body: Optional[dict], reasoning_config: Optional[dict],
     extra_headers: Optional[dict[str, str]], api_mode: Optional[str],
-    route_info: Optional[dict[str, str]], async_mode: bool,
+    route_info: Optional[dict[str, str]], async_mode: bool, fallback: bool,
 ) -> _PreparedAuxRequest:
     """Shared head of call_llm/async_call_llm: resolve route + client, publish it, build request kwargs.
     Sync-only: compression fast lane, per-request ``extra_headers``, and ``base_info`` falling
@@ -7162,7 +7146,7 @@ def _prepare_aux_request(
         task, provider=provider, model=model, base_url=base_url, api_key=api_key,
         resolved_provider=resolved_provider, resolved_model=resolved_model,
         resolved_base_url=resolved_base_url, resolved_api_key=resolved_api_key,
-        resolved_api_mode=resolved_api_mode, main_runtime=main_runtime, async_mode=async_mode,
+        resolved_api_mode=resolved_api_mode, main_runtime=main_runtime, async_mode=async_mode, fallback=fallback,
     )
     request_provider = effective_provider or resolved_provider
     # A fallback entry standing in for a credential-less primary keeps its own ``timeout``, unless the caller set one (#62452).
@@ -7195,6 +7179,9 @@ def _prepare_aux_request(
         tools=tools, timeout=effective_timeout, extra_body=effective_extra_body,
         reasoning_config=reasoning_config, base_url=base_info or resolved_base_url, task=task,
         no_progress_timeout=no_progress_timeout)
+    if task == "proactivity" and reasoning_config and isinstance(client, AnthropicAuxiliaryClient):
+        # An explicit Messages gateway need not advertise its wire in the URL.
+        kwargs.setdefault("_reasoning_config", reasoning_config)
     layer_caller_headers(kwargs, extra_headers)
     # Convert image blocks for Anthropic-compatible endpoints (e.g. MiniMax)
     client_base = str(getattr(client, "base_url", "") or "")
@@ -7805,7 +7792,7 @@ def _plan_aux_call(
     messages: list, temperature: Optional[float], max_tokens: Optional[int], tools: Optional[list],
     timeout: Optional[float], extra_body: Optional[dict], reasoning_config: Optional[dict],
     extra_headers: Optional[dict[str, str]], api_mode: Optional[str],
-    route_info: Optional[dict[str, str]],
+    route_info: Optional[dict[str, str]], fallback: bool = True,
 ) -> tuple[_PreparedAuxRequest, dict[str, Any], dict[str, Any]]:
     """Shared head of both call impls: prepare the request and bundle the kwargs the recovery
     drivers pass to ``_retry_same_provider_*`` / ``_call_fallback_candidate_*``. One immutable
@@ -7817,7 +7804,7 @@ def _plan_aux_call(
         main_runtime=main_runtime, messages=messages, temperature=temperature,
         max_tokens=max_tokens, tools=tools, timeout=timeout, extra_body=extra_body,
         reasoning_config=reasoning_config, extra_headers=extra_headers,
-        api_mode=api_mode, route_info=route_info, async_mode=async_mode,
+        api_mode=api_mode, route_info=route_info, async_mode=async_mode, fallback=fallback,
     )
     candidate_kwargs = dict(
         task=task, messages=messages, temperature=temperature, max_tokens=max_tokens,
@@ -7892,7 +7879,7 @@ def _call_llm_impl(
     client defaults. stream=True returns the raw SDK stream (caller consumes/falls back)
     instead of a validated response. RuntimeError if no provider is configured."""
     req, retry_kwargs, candidate_kwargs = _plan_aux_call(
-        task, async_mode=False, provider=provider, model=model, base_url=base_url,
+        task, async_mode=False, provider=provider, model=model, base_url=base_url, fallback=fallback,
         api_key=api_key, main_runtime=main_runtime, messages=messages,
         temperature=temperature, max_tokens=max_tokens, tools=tools, timeout=timeout,
         extra_body=extra_body, reasoning_config=reasoning_config,

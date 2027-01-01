@@ -1,19 +1,54 @@
-"""Message hygiene at the resolved auxiliary client boundary."""
+"""Message hygiene and wire controls at the resolved auxiliary client boundary."""
 
 import logging
 
 from openai import AsyncOpenAI, OpenAI
 
 from agent.auxiliary_client import _extract_url_query_params
+from agent.codex_responses_adapter import ResponsesRouteFlags
 from agent.credential_pool.providers import _load_config_safe
 from agent.message_sanitization import RC, reapply_reasoning_echo, reasoning_replay_route
+from agent.reasoning_effort import clamp_effort
 from agent.transports.chat_completions import ChatCompletionsTransport
+from agent.transports.codex import _codex_efforts_for_route
 from hermes_cli.fallback_config import get_fallback_chain
 from hermes_cli.model_normalize import normalize_model_for_provider
 from hermes_cli.route_identity import normalize_route_base_url
 from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+from hermes_constants import parse_reasoning_effort
 
 logger = logging.getLogger(__name__)
+
+
+def responses_fields(kwargs: dict, model: str, host: str, route: ResponsesRouteFlags) -> dict:
+    """Translate only the controls the chat profile selected, as on the main Responses wire."""
+    body = kwargs.get("extra_body")
+    extra = body if isinstance(body, dict) else {}
+    fields = {}
+    # ChatGPT's Codex backend rejects an output limit; other Responses routes honor it.
+    limit = kwargs.get("max_completion_tokens", kwargs.get("max_tokens"))
+    if limit is not None and not route.is_codex_backend:
+        fields["max_output_tokens"] = limit
+    tier = extra.get("service_tier")
+    if isinstance(tier, str) and tier.strip() and not route.is_xai_responses:
+        fields["service_tier"] = tier.strip()
+    if isinstance(extra.get("provider"), dict):
+        fields["extra_body"] = {"provider": dict(extra["provider"])}
+
+    # A custom gateway projects reasoning_effort at the top level, not under extra_body.
+    reasoning = extra.get("reasoning")
+    if not isinstance(reasoning, dict):
+        reasoning = parse_reasoning_effort(kwargs.get("reasoning_effort"))
+    if reasoning is None:
+        return fields
+    supported = _codex_efforts_for_route(model, host, is_codex_backend=route.is_codex_backend)
+    if supported and reasoning.get("enabled") is not False:
+        effort = clamp_effort(reasoning.get("effort") or "medium", supported)
+        fields["reasoning"] = {"effort": effort, "summary": "auto"}
+        fields["include"] = ["reasoning.encrypted_content"]
+    elif "none" in supported and not route.is_xai_responses:
+        fields["reasoning"] = {"effort": "none"}
+    return fields
 
 
 def _endpoint(url: str, query) -> tuple:

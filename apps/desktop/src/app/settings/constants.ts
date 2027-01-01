@@ -451,6 +451,7 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   fallbackProviders: 'Fallback Models',
   toolsets: 'Enabled Toolsets',
   timezone: 'Timezone',
+  cron: { proactive: 'Proactivity', discoveryFeeds: 'Public sources (optional)' },
   display: {
     personality: 'Personality',
     showReasoning: 'Reasoning Blocks'
@@ -660,6 +661,11 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
 })
 
 export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
+  cron: {
+    proactive: 'Suggest next steps in chat and on Home. Existing routines keep running.',
+    discoveryFeeds:
+      'Check a website, then add up to three public sources. When you visit Home, your model can compare new posts with your saved memories once a day. This may cost money. Sites don’t receive your memories.'
+  },
   model: 'Used for new chats unless you pick a different model in the composer.',
   modelContextLength:
     "Overrides the detected context window of the MAIN chat model only (tokens). Leave at 0 to use the selected model's detected value. Does not affect auxiliary/MoA models.",
@@ -814,7 +820,7 @@ export const SECTIONS: DesktopConfigSection[] = [
     id: 'chat',
     label: 'Chat',
     icon: MessageCircle,
-    keys: ['display.personality', 'timezone', 'display.show_reasoning', 'agent.image_input_mode']
+    keys: ['display.personality', 'timezone', 'display.show_reasoning', 'cron.proactive', 'cron.discovery_feeds', 'agent.image_input_mode']
   },
   {
     id: 'appearance',

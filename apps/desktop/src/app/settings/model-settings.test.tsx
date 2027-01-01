@@ -3,10 +3,17 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { MemoryRouter, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type * as ConfigApi from '@/api/config'
+import { checkDiscovery } from '@/api/discovery'
+import { DiscoverySuggestion } from '@/app/discovery/discovery-suggestion'
+import { NEW_CHAT_ROUTE } from '@/app/routes'
+import { ConfirmHost } from '@/components/confirm-host'
 import { I18nProvider, resolveTranslations } from '@/i18n'
+import { settleConfirm } from '@/store/confirm'
+import { $discoveryEdits, holdDiscovery } from '@/store/discovery'
 import { $notifications, clearNotifications } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $newChatRoute } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { ModelSettings } from './model-settings'
@@ -29,6 +36,7 @@ const getUnconfiguredModelOptions = vi.fn()
 const getAuxiliaryModels = vi.fn()
 const getMoaModels = vi.fn()
 const setModelAssignment = vi.fn()
+const assignmentOwner = vi.fn()
 const getRecommendedDefaultModel = vi.fn()
 const saveMoaModels = vi.fn()
 const setEnvVar = vi.fn()
@@ -38,6 +46,8 @@ const startManualLocalEndpoint = vi.fn()
 const startManualOnboarding = vi.fn()
 const startManualProviderOAuth = vi.fn()
 let profileSwitchHandler: (() => void) | null = null
+
+vi.mock('@/api/discovery', () => ({ checkDiscovery: vi.fn() }))
 
 // Keep the real read-origin helpers (WeakMap peek/bind) live: the shared
 // config hook reaches them through the barrel, and a bare mock would throw.
@@ -51,7 +61,10 @@ vi.mock('@/hermes', async () => ({
   getMoaModels: (profile?: null | string) => getMoaModels(profile),
   profileScopeKey: (scope?: null | string | { connectionId?: string; profile: string }) =>
     scope && typeof scope === 'object' ? `${scope.connectionId}::${scope.profile}` : (scope ?? '').trim() || 'default',
-  setModelAssignment: (body: unknown) => setModelAssignment(body),
+  setModelAssignment: (body: unknown, owner: unknown) => {
+    assignmentOwner(owner)
+    return setModelAssignment(body)
+  },
   getRecommendedDefaultModel: (slug: string) => getRecommendedDefaultModel(slug),
   saveMoaModels: (body: unknown) => saveMoaModels(body),
   setEnvVar: (key: string, value: string) => setEnvVar(key, value),
@@ -100,6 +113,9 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  settleConfirm(false)
+  $discoveryEdits.set({})
+  setModelAssignment.mockReset()
   // A success toast arms a 5 s auto-dismiss timer; left running, it fires after this file's
   // jsdom window is gone and vitest reports "window is not defined" as an unhandled error.
   clearNotifications()
@@ -439,6 +455,165 @@ describe('ModelSettings', () => {
     expect(screen.queryByRole('switch')).toBeNull()
   })
 
+  it('shows the proactivity model only when this server can route it', async () => {
+    const first = renderModelSettings()
+
+    await screen.findByText('Vision')
+    expect(screen.queryByText('Proactivity')).toBeNull()
+    first.unmount()
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'proactivity', provider: 'auto', model: '', base_url: '' }]
+    })
+    renderModelSettings('research')
+
+    const task = await screen.findByText('Proactivity')
+
+    expect(task.closest('#aux-task-proactivity')?.textContent).toMatch(/main model/i)
+  })
+
+  it.each([false, true])('protects the hidden reviewer from both resets under current (portal: %s)', async portal => {
+    $shellChoice.set(portal)
+    try {
+      getAuxiliaryModels.mockResolvedValueOnce({
+        main: { provider: 'nous', model: 'hermes-4' },
+        tasks: [
+          { task: 'proactivity', provider: 'auto', model: '', base_url: '', auto_uses_main: true },
+          { task: 'vision', provider: 'openrouter', model: 'hermes-4', base_url: '' }
+        ]
+      })
+      renderModelSettings(portal ? 'Current' : '  cUrReNt  ')
+      const vision = within((await screen.findByText('Vision')).closest<HTMLElement>('#aux-task-vision')!)
+
+      expect(screen.queryByText('Proactivity')).toBeNull()
+      const resets = screen.getAllByRole('button', { name: 'Reset all to main' })
+      expect(resets).toHaveLength(2)
+      for (const reset of resets) {
+        expect.soft(reset.hasAttribute('disabled')).toBe(true)
+        fireEvent.click(reset)
+      }
+      expect(setModelAssignment).not.toHaveBeenCalled()
+      await act(async () => { fireEvent.click(vision.getByRole('button', { name: 'Set to main' })) })
+      expect(setModelAssignment).toHaveBeenCalledWith(expect.objectContaining({ task: 'vision' }))
+    } finally {
+      act(() => $shellChoice.set(null))
+    }
+  })
+
+  it('discards an unsaved review model when switching profiles in the open picker', async () => {
+    getAuxiliaryModels.mockResolvedValue({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'proactivity', provider: 'auto', model: '', base_url: '', auto_uses_main: true }]
+    })
+    renderModelSettings()
+    const row = within((await screen.findByText('Proactivity')).closest<HTMLElement>('#aux-task-proactivity')!)
+
+    fireEvent.click(row.getByRole('button', { name: 'Change' }))
+    expect(row.getByRole('combobox', { name: 'Proactivity provider' })).toBeTruthy()
+    await act(async () => profileSwitchHandler?.())
+    await waitFor(() => expect(getAuxiliaryModels).toHaveBeenCalledTimes(2))
+    await screen.findByText('Proactivity')
+    expect(screen.queryByRole('combobox', { name: 'Proactivity provider' })).toBeNull()
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  it.each(['decline', 'switch profile', 'accept'])('requires consent to change the review destination: %s', async decision => {
+    const resend = Promise.withResolvers<{ ok: boolean }>()
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'proactivity', provider: 'nous', model: 'hermes-4-mini', base_url: '', auto_uses_main: true }]
+    })
+    setModelAssignment.mockResolvedValueOnce({ ok: false, confirm_required: true, confirm_message: 'Review model policy' })
+    render(<ConfirmHost />)
+    renderModelSettings('research')
+    const row = within((await screen.findByText('Proactivity')).closest<HTMLElement>('#aux-task-proactivity')!)
+
+    fireEvent.click(row.getByRole('button', { name: 'Change' }))
+    fireEvent.click(row.getByRole('button', { name: 'Apply' }))
+    const dialog = within(await screen.findByRole('dialog'))
+
+    expect(dialog.getByText('Review model policy')).toBeTruthy()
+    expect(setModelAssignment).toHaveBeenCalledTimes(1)
+    expect.soft($discoveryEdits.get()['local::research']?.pending).toBe(1)
+    if (decision === 'switch profile') {
+      await act(async () => profileSwitchHandler?.())
+    } else if (decision === 'accept') {
+      setModelAssignment.mockReturnValueOnce(resend.promise)
+    }
+
+    await act(async () => {
+      fireEvent.click(dialog.getByRole('button', { name: decision === 'decline' ? 'Keep current model' : 'Switch anyway' }))
+    })
+    if (decision === 'accept') {
+      const request = setModelAssignment.mock.calls[0][0]
+
+      expect(request).toMatchObject({ scope: 'auxiliary', task: 'proactivity', provider: 'nous', model: 'hermes-4-mini' })
+      expect(setModelAssignment.mock.calls).toEqual([[request], [{ ...request, confirm_expensive_model: true }]])
+      expect(assignmentOwner.mock.calls).toEqual(Array(2).fill([{ connectionId: null, profile: 'research' }]))
+      expect.soft($discoveryEdits.get()['local::research']?.pending).toBe(1)
+      await act(async () => resend.resolve({ ok: true }))
+    } else {
+      expect(setModelAssignment).toHaveBeenCalledTimes(1)
+    }
+    expect($discoveryEdits.get()['local::research']?.pending).toBe(0)
+  })
+
+  it('can change just the effort without pinning a copy of the current profile model', async () => {
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'proactivity', provider: 'auto', model: '', base_url: '', auto_uses_main: true }]
+    })
+    renderModelSettings('research')
+    const row = within((await screen.findByText('Proactivity')).closest<HTMLElement>('#aux-task-proactivity')!)
+
+    fireEvent.click(row.getByRole('button', { name: 'Change' }))
+    fireEvent.click(row.getByRole('combobox', { name: 'Proactivity reasoning effort' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Low' }))
+    fireEvent.click(row.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalledWith({
+      model: '', provider: 'auto', reasoning_effort: 'low', scope: 'auxiliary', task: 'proactivity'
+    }))
+  })
+
+  it('returns a pinned review to the profile without resetting the other slots or its effort', async () => {
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'proactivity', provider: 'nous', model: 'hermes-4-mini', base_url: '', auto_uses_main: true }]
+    })
+    renderModelSettings('research')
+    const row = within((await screen.findByText('Proactivity')).closest<HTMLElement>('#aux-task-proactivity')!)
+
+    fireEvent.click(row.getByRole('button', { name: 'Set to main' }))
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalledWith({
+      model: '', provider: 'auto', scope: 'auxiliary', task: 'proactivity'
+    }))
+  })
+
+  it.each(['auto', 'custom'])('keeps the saved %s review endpoint when changing only effort', async provider => {
+    const saved = 'https://reader.example/v1'
+
+    getGlobalModelInfo.mockResolvedValueOnce({ provider: 'custom', model: 'large' })
+    getGlobalModelOptions.mockResolvedValueOnce({ providers: [
+      { name: 'Profile', slug: 'custom', models: ['large', 'small'], authenticated: true, api_url: 'https://main.example/v1' }
+    ] })
+    getAuxiliaryModels.mockResolvedValueOnce({
+      main: { provider: 'custom', model: 'large' },
+      tasks: [{ task: 'proactivity', provider, model: 'small', base_url: saved, auto_uses_main: true }]
+    })
+    renderModelSettings('research')
+    const root = (await screen.findByText('Proactivity')).closest<HTMLElement>('#aux-task-proactivity')!
+    const row = within(root)
+
+    expect(root.textContent).toContain(saved)
+    fireEvent.click(row.getByRole('button', { name: 'Change' }))
+    fireEvent.click(row.getByRole('combobox', { name: 'Proactivity reasoning effort' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'Low' }))
+    fireEvent.click(row.getByRole('button', { name: 'Apply' }))
+    await waitFor(() => expect(setModelAssignment).toHaveBeenCalledWith({
+      model: 'small', provider, reasoning_effort: 'low', scope: 'auxiliary', task: 'proactivity'
+    }))
+  })
+
   it('renders plugin-registered auxiliary tasks after the built-ins with the server label (#40880)', async () => {
     getAuxiliaryModels.mockResolvedValueOnce({
       main: { provider: 'nous', model: 'hermes-4' },
@@ -733,6 +908,138 @@ describe('ModelSettings', () => {
     expect(await screen.findByText(/1 auxiliary task \(/)).toBeTruthy()
     // The row shows where the pinned task actually points.
     expect(screen.getByText(/http:\/\/byron\.local:11434\/v1/)).toBeTruthy()
+  })
+})
+
+describe('Home while a review destination is changing', () => {
+  const owner = { connectionId: 'studio', profile: 'research' }
+  const originalScope = $apiRequestScope.get()
+  const advance = () => act(async () => {
+    await vi.advanceTimersByTimeAsync(500)
+  })
+
+  beforeEach(() => {
+    $apiRequestScope.set(owner)
+    $newChatRoute.set(owner)
+    vi.mocked(checkDiscovery).mockResolvedValue(null)
+    getAuxiliaryModels.mockResolvedValue({
+      main: { provider: 'nous', model: 'hermes-4' },
+      tasks: [{ task: 'proactivity', provider: 'auto', model: '', base_url: '', auto_uses_main: true }]
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+    $newChatRoute.set(null)
+    $apiRequestScope.set(originalScope)
+  })
+
+  function home() {
+    render(
+      <MemoryRouter initialEntries={[NEW_CHAT_ROUTE]}>
+        <DiscoverySuggestion offerDraft={vi.fn()} />
+      </MemoryRouter>
+    )
+  }
+
+  it('rechecks the ambient owner at reset submission before React repaints', async () => {
+    renderModelSettings()
+    const reset = await screen.findByRole('button', { name: 'Reset all to main' })
+    await act(async () => {
+      $apiRequestScope.set({ ...owner, profile: ' Current ' })
+      fireEvent.click(reset)
+    })
+    expect(setModelAssignment).not.toHaveBeenCalled()
+  })
+
+  it.each(['proactivity', '__reset__', 'main'])('waits for %s after leaving the picker, only on its machine', async task => {
+    const pending = Promise.withResolvers<{ ok: boolean }>()
+    setModelAssignment.mockReturnValueOnce(pending.promise)
+    const picker = renderModelSettings()
+    const row = within((await screen.findByText('Proactivity')).closest<HTMLElement>('#aux-task-proactivity')!)
+    if (task === 'proactivity') {
+      fireEvent.click(row.getByRole('button', { name: 'Change' }))
+      fireEvent.click(row.getByRole('combobox', { name: 'Proactivity provider' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'Nous' }))
+      expect(row.getByRole('button', { name: 'Apply' }).hasAttribute('disabled')).toBe(true)
+      fireEvent.click(row.getByRole('combobox', { name: 'Proactivity model' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'hermes-4-mini' }))
+    } else if (task === 'main') {
+      fireEvent.click(screen.getByRole('combobox', { name: 'Model' }))
+      fireEvent.click(await screen.findByRole('option', { name: 'hermes-4-mini' }))
+    }
+    vi.useFakeTimers()
+    const controls = task === 'proactivity' ? row : screen
+    fireEvent.click(controls.getByRole('button', { name: task === '__reset__' ? 'Reset all to main' : 'Apply' }))
+    expect(setModelAssignment.mock.calls[0][0].task ?? 'main').toBe(task)
+    expect.soft(assignmentOwner).toHaveBeenCalledWith(owner)
+    picker.unmount()
+    home()
+    fireEvent(window.document, new Event('visibilitychange'))
+    await advance()
+    expect.soft(checkDiscovery).not.toHaveBeenCalled()
+    const elsewhere = { ...owner, connectionId: 'other' }
+    act(() => $newChatRoute.set(elsewhere))
+    await advance()
+    act(() => $newChatRoute.set(owner))
+    await advance()
+    expect.soft(vi.mocked(checkDiscovery).mock.calls).toEqual([[elsewhere]])
+    await act(async () => pending.resolve({ ok: true }))
+    await advance()
+    expect(vi.mocked(checkDiscovery).mock.calls).toEqual([[elsewhere], [owner]])
+  })
+
+  it.each(['decline', 'refused'])('resumes Home after a %s only when the saved route is safe', async decision => {
+    setModelAssignment.mockResolvedValueOnce({ ok: false, confirm_required: true })
+    if (decision === 'refused') {
+      setModelAssignment.mockResolvedValueOnce({ ok: false })
+    }
+    render(<I18nProvider configClient={null} initialLocale="en"><ConfirmHost /></I18nProvider>)
+    renderModelSettings()
+    const reset = await screen.findByRole('button', { name: 'Reset all to main' })
+    fireEvent.click(reset)
+    const label = decision === 'decline' ? 'Keep current model' : 'Switch anyway'
+    const answer = within(await screen.findByRole('dialog')).getByRole('button', { name: label })
+    vi.useFakeTimers()
+    home()
+    await advance()
+    expect.soft(checkDiscovery).not.toHaveBeenCalled()
+    await act(async () => { fireEvent.click(answer) })
+    await advance()
+    expect(reset.hasAttribute('disabled')).toBe(false)
+    if (decision === 'refused') {
+      expect.soft(checkDiscovery).not.toHaveBeenCalled()
+      await act(async () => { fireEvent.click(reset) })
+      await advance()
+      expect(setModelAssignment).toHaveBeenCalledTimes(3)
+    }
+    expect(vi.mocked(checkDiscovery).mock.calls).toEqual([[owner]])
+  })
+
+  it('does not clear a failed removal with an overlapping reset, a decline or a saved reviewer', async () => {
+    const finish = holdDiscovery(owner)
+    const reset = Promise.withResolvers<{ ok: boolean }>()
+    setModelAssignment.mockReturnValueOnce(reset.promise)
+    render(<I18nProvider configClient={null} initialLocale="en"><ConfirmHost /></I18nProvider>)
+    renderModelSettings()
+    fireEvent.click(await screen.findByRole('button', { name: 'Reset all to main' }))
+    finish(false)
+    await act(async () => reset.resolve({ ok: true }))
+    const row = within((await screen.findByText('Proactivity')).closest<HTMLElement>('#aux-task-proactivity')!)
+    setModelAssignment.mockResolvedValueOnce({ ok: false, confirm_required: true })
+    fireEvent.click(row.getByRole('button', { name: 'Set to main' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Keep current model' }))
+    await waitFor(() => expect(row.getByRole('button', { name: 'Set to main' }).hasAttribute('disabled')).toBe(false))
+    await act(async () => { fireEvent.click(row.getByRole('button', { name: 'Set to main' })) })
+    expect(setModelAssignment).toHaveBeenCalledTimes(3)
+    vi.useFakeTimers()
+    home()
+    await advance()
+    expect(checkDiscovery).not.toHaveBeenCalled()
+    act(() => holdDiscovery(owner)(true))
+    await advance()
+    expect(vi.mocked(checkDiscovery).mock.calls).toEqual([[owner]])
   })
 })
 

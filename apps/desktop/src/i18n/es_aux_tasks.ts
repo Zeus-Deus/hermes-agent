@@ -1,6 +1,7 @@
 import type { AuxTaskCopyMap } from './types_aux_tasks'
 
 export const esAuxTasks: AuxTaskCopyMap = {
+  proactivity: { label: 'Proactividad', hint: 'Relacionar novedades de fuentes públicas con recuerdos guardados' },
   vision: {
     label: 'Visión',
     hint: 'Análisis de imágenes'

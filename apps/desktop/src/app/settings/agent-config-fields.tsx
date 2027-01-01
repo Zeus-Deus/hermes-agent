@@ -20,7 +20,14 @@ const PRIMARY_GROUPS: Record<string, readonly { label: GroupLabel; keys: readonl
   chat: [
     {
       label: 'responses',
-      keys: ['display.personality', 'display.show_reasoning', 'timezone', 'agent.image_input_mode']
+      keys: [
+        'display.personality',
+        'display.show_reasoning',
+        'timezone',
+        'agent.image_input_mode',
+        'cron.proactive',
+        'cron.discovery_feeds'
+      ]
     }
   ],
   memory: [

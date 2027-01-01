@@ -1308,6 +1308,7 @@ export const deOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      cron: { proactive: 'Proaktivität', discoveryFeeds: 'Öffentliche Quellen (optional)' },
       'voice.clientDirect': 'Sprachanbieter direkt aufrufen',
       'stt.streaming': 'Live-Transkription',
       'stt.openai.streamingModel': 'OpenAI-Modell für Live-Transkription',
@@ -1511,6 +1512,10 @@ export const deOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      cron: {
+        proactive: 'Nächste Schritte im Chat und auf der Startseite vorschlagen. Bestehende Routinen laufen weiter.',
+        discoveryFeeds: 'Prüfe eine Website und füge bis zu drei öffentliche Quellen hinzu. Beim Aufruf der Startseite kann dein Modell einmal täglich neue Beiträge mit deinen gespeicherten Erinnerungen abgleichen. Das kann Kosten verursachen. Die Websites erhalten keine Erinnerungen.'
+      },
       'voice.clientDirect':
         'Ist die App mit einem entfernten Rechner verbunden, ruft sie die Sprache-zu-Text- und Text-zu-Sprache-Anbieter selbst mit dessen Einstellungen und Schlüssel auf, statt das Audio über den Rechner zu leiten. Aus: Alles Audio läuft über den Rechner.',
       'stt.streaming':

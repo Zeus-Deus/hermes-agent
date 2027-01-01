@@ -17,6 +17,7 @@ interface ResolvedPrimaryRemote {
   remoteHermesVersion?: string
   remoteHost?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
+  remoteProfile?: string
   source?: string
   ssh?: {
     effectiveConfigFingerprint?: string
@@ -52,6 +53,8 @@ export function createPrimaryRemoteConnection<State extends object>(
     ...(remote.connectionId ? { connectionId: remote.connectionId } : {}),
     ...(remote.deviceTarget ? { deviceTarget: remote.deviceTarget } : {}),
     ...(remote.launcher ? { launcher: remote.launcher } : {}),
+    ...(remote.source === 'profile' && !remote.launcher && remote.remoteProfile
+      ? { remoteProfile: remote.remoteProfile } : {}),
     ...(remote.ssh ? { ssh: remote.ssh } : {}),
     ...(remote.gatewayEndpoint ? { gatewayEndpoint: remote.gatewayEndpoint } : {}),
     // fetchJsonForBackend reads descriptor.headers for every REST call; the
@@ -220,6 +223,9 @@ export async function connectPrimaryRemote<State extends object>(
 
   return {
     ...createPrimaryRemoteConnection(remote, options.logs(), options.windowState()),
+    // joinPrimaryBoot stamps each rider's profile. Keep the label that actually owns the override.
+    ...(remote.source === 'profile' && !remote.launcher && (remote.remoteProfile || remote.ssh?.remoteProfile)
+      ? { remoteProfileLabel: options.profile } : {}),
     ...(restoredProfile ? { profile: restoredProfile } : {})
   }
 }

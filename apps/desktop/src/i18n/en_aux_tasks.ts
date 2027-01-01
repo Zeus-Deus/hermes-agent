@@ -1,6 +1,7 @@
 import type { AuxTaskCopyMap } from './types_aux_tasks'
 
 export const enAuxTasks: AuxTaskCopyMap = {
+  proactivity: { label: 'Proactivity', hint: 'Match public feed updates to saved memories' },
   vision: { label: 'Vision', hint: 'Image analysis' },
   compression: { label: 'Compression', hint: 'Context compaction' },
   approval: { label: 'Approval', hint: 'Smart auto-approve' },

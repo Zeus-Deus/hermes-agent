@@ -6,16 +6,20 @@ import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import { bindConfigReadOrigin } from '@/api/config'
+import { checkDiscovery, type DiscoveryLead, findDiscoveryFeed, resolveDiscovery } from '@/api/discovery'
+import { NEW_CHAT_ROUTE } from '@/app/routes'
 import { queryClient as sharedQueryClient } from '@/lib/query-client'
 import { confirm } from '@/store/confirm'
 import type * as Notifications from '@/store/notifications'
 import { $notifications, clearNotifications, notifyError } from '@/store/notifications'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, $newChatRoute } from '@/store/profile'
 import { scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 
+import { DiscoverySuggestion } from '../discovery/discovery-suggestion'
 import { hermesConfigKey } from '../hooks/use-config-record'
 
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
@@ -34,6 +38,8 @@ const saveHermesConfig = vi.fn()
 const getElevenLabsVoices = vi.fn()
 const getTerminalBackends = vi.fn()
 const getStatus = vi.fn()
+
+vi.mock('@/api/discovery', () => ({ checkDiscovery: vi.fn(), findDiscoveryFeed: vi.fn(), resolveDiscovery: vi.fn() }))
 
 // Keep the real read-origin helpers (WeakMap peek/bind) live: the shared
 // config hook reaches them through the barrel, and a bare mock would throw.
@@ -153,7 +159,7 @@ function renderConfigSettings(
 function FieldLinkProbe() {
   const [params] = useSearchParams()
 
-  return <output data-testid="field-link">{params.get('field') ?? ''}</output>
+  return <output data-search={params.toString()} data-testid="field-link">{params.get('field') ?? ''}</output>
 }
 
 // The redesign's one Safety page also carries the usage-stats switch, so the checkpoints row is named.
@@ -306,6 +312,77 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('changes only the selected profile’s suggestion switch, never its other routines', async () => {
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({ cron: { proactive: true, catch_up_missed: true } })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'cron.proactive': { type: 'boolean' } } })
+    renderConfigSettings('chat')
+
+    const control = await screen.findByRole('switch', { name: /Proactivity/ })
+
+    expect(control.getAttribute('aria-checked')).toBe('true')
+    fireEvent.click(control)
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ cron: { proactive: false } }, 'research'), {
+      timeout: 3000
+    })
+  })
+
+  it('opens the review model on the same machine and agent without granting source access', async () => {
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({ cron: { discovery_feeds: [] } })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'cron.discovery_feeds': { type: 'list' } } })
+    renderConfigSettings('chat', undefined, '/settings?tab=config:chat&page=behavior&agentProfile=research&panel=settings&connection=studio')
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Model and reasoning' }))
+    const query = new URLSearchParams(screen.getByTestId('field-link').dataset.search)
+
+    expect(Object.fromEntries(query)).toEqual({
+      agentProfile: 'research', aux: 'proactivity', connection: 'studio', page: 'auxiliary', panel: 'settings', tab: 'config:model'
+    })
+    expect(findDiscoveryFeed).not.toHaveBeenCalled()
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('only adds a checked public site after confirmation and saves it to the selected agent', async () => {
+    const url = 'https://museum.example/'
+    const feed = `${url}news.xml`
+
+    scopeProfileMock.set('research')
+    getHermesConfigRecord.mockResolvedValue({ cron: { discovery_feeds: [] } })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'cron.discovery_feeds': { type: 'list' } } })
+    vi.mocked(findDiscoveryFeed).mockResolvedValue(feed)
+    renderConfigSettings('chat')
+
+    const input = await screen.findByRole('textbox', { name: /Public sources/ })
+
+    fireEvent.change(input, { target: { value: url } })
+    fireEvent.blur(input)
+    expect(findDiscoveryFeed).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Check site' }))
+    expect(await screen.findByText(feed)).toBeTruthy()
+    expect(findDiscoveryFeed).toHaveBeenCalledWith(url, 'research')
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Add source' }))
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ cron: { discovery_feeds: [feed] } }, 'research'), {
+      timeout: 3000
+    })
+    fireEvent.click(screen.getByRole('button', { name: /Remove.*museum/ }))
+    await waitFor(() => expect(saveHermesConfig).toHaveBeenCalledWith({ cron: { discovery_feeds: [] } }, 'research'), {
+      timeout: 3000
+    })
+  })
+
+  it.each(['off', 'No', 'false', 'unknown'])('does not present a saved policy of %s as permission', async policy => {
+    getHermesConfigRecord.mockResolvedValue({ cron: { proactive: policy } })
+    getHermesConfigSchema.mockResolvedValue({ fields: { 'cron.proactive': { type: 'boolean' } } })
+    renderConfigSettings('chat')
+
+    const control = await screen.findByRole('switch', { name: /Proactivity/ })
+
+    expect(control.getAttribute('aria-checked')).toBe('false')
+    expect(saveHermesConfig).not.toHaveBeenCalled()
   })
 
   it('creates a custom personality on the "Applies to" profile and selects it', async () => {
@@ -827,6 +904,143 @@ it("an agent page's five voice modes are a dropdown that names each engine once"
   expect(row.querySelector('[data-slot="segmented-control"]')).toBeNull()
   expect(within(row).getByRole('combobox').textContent).toBe('Grok Voice')
   expect(row.textContent).not.toContain('Grok-Live')
+})
+
+describe('Home and pending source edits', () => {
+  const owner = { connectionId: 'studio', profile: 'research' }
+  const feed = 'https://museum.example/news.xml'
+  const other = 'https://library.example/news.xml'
+  const offerDraft = vi.fn()
+
+  function settings(profile: string, embedded: boolean) {
+    const target = { ...owner, profile }
+    const record = { cron: { proactive: true, discovery_feeds: [feed, other] }, timezone: 'Europe/Paris' }
+
+    bindConfigReadOrigin(record, target)
+    getHermesConfigRecord.mockResolvedValue(record)
+    getHermesConfigSchema.mockResolvedValue({
+      fields: { 'cron.discovery_feeds': { type: 'list' }, 'cron.proactive': { type: 'boolean' }, timezone: { type: 'string' } }
+    })
+    if (!embedded) {
+      scopeProfileMock.set(profile)
+
+      return renderConfigSettings('chat')
+    }
+
+    return render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient()}>
+          <SettingsOwnerContext.Provider value={target}>
+            <ConfigSettings activeSectionId="chat" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+          </SettingsOwnerContext.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+  }
+
+  function home() {
+    $newChatRoute.set(owner)
+    return render(
+      <MemoryRouter initialEntries={[NEW_CHAT_ROUTE]}>
+        <DiscoverySuggestion offerDraft={offerDraft} />
+      </MemoryRouter>
+    )
+  }
+
+  const advance = () => act(async () => {
+    await vi.advanceTimersByTimeAsync(1000)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    $newChatRoute.set(null)
+  })
+
+  it.each([false, true])('waits through the last queued removal on immediate leave (embedded: %s)', async embedded => {
+    const earlier = Promise.withResolvers<{ ok: boolean }>()
+    const removal = Promise.withResolvers<{ ok: boolean }>()
+    saveHermesConfig.mockReturnValueOnce(earlier.promise).mockReturnValueOnce(removal.promise)
+    vi.mocked(checkDiscovery).mockResolvedValue(null)
+    const editor = settings(owner.profile, embedded)
+    const remove = await screen.findByRole('button', { name: /Remove.*library/ })
+
+    vi.useFakeTimers()
+    fireEvent.click(remove)
+    await advance()
+    expect(saveHermesConfig.mock.calls).toEqual([[{ cron: { discovery_feeds: [feed] } }, owner]])
+    fireEvent.click(screen.getByRole('button', { name: /Remove.*museum/ }))
+    editor.unmount()
+    home()
+    await advance()
+    expect.soft(checkDiscovery).not.toHaveBeenCalled()
+    await act(async () => earlier.resolve({ ok: true }))
+    expect(saveHermesConfig.mock.calls[1]).toEqual([{ cron: { discovery_feeds: [] } }, owner])
+    fireEvent(window.document, new Event('visibilitychange'))
+    await advance()
+    expect.soft(checkDiscovery).not.toHaveBeenCalled()
+
+    const elsewhere = { ...owner, connectionId: 'library' }
+    act(() => $newChatRoute.set(elsewhere))
+    await advance()
+    expect(checkDiscovery).toHaveBeenCalledWith(elsewhere)
+    act(() => $newChatRoute.set(owner))
+    await advance()
+    expect.soft(checkDiscovery).toHaveBeenCalledTimes(1)
+    await act(async () => removal.resolve({ ok: true }))
+    await advance()
+    expect(vi.mocked(checkDiscovery).mock.calls).toEqual([[elsewhere], [owner]])
+  })
+
+  it.each(['check', 'press'])('retires a pending %s when its owner edits sources', async action => {
+    const result = Promise.withResolvers<DiscoveryLead>()
+    const link = Promise.withResolvers<string>()
+    const entry = {
+      expires: Date.now() / 1000 + 300,
+      handle: 'article',
+      published: Date.now() / 1000,
+      publisher: 'museum.example',
+      quote: 'Applications are open.',
+      title: 'Spring exhibition'
+    }
+    const editor = settings(owner.profile, true)
+    const remove = await screen.findByRole('button', { name: /Remove.*museum/ })
+
+    vi.useFakeTimers()
+    vi.mocked(checkDiscovery).mockReturnValueOnce(result.promise).mockResolvedValue(null)
+    home()
+    await advance()
+    expect(checkDiscovery).toHaveBeenCalledWith(owner)
+    if (action === 'press') {
+      vi.mocked(resolveDiscovery).mockReturnValueOnce(link.promise)
+      await act(async () => result.resolve(entry))
+      fireEvent.click(screen.getByText(entry.title))
+      fireEvent.click(screen.getByRole('button', { name: 'Draft a question' }))
+      expect(resolveDiscovery).toHaveBeenCalledWith(owner, entry.handle)
+    }
+
+    fireEvent.click(remove)
+    await act(async () => {
+      result.resolve(entry)
+      link.resolve('https://museum.example/article')
+    })
+    expect(offerDraft).not.toHaveBeenCalled()
+    expect(screen.queryByText(entry.title)).toBeNull()
+    const neighbor = { ...owner, profile: 'other' }
+    act(() => $newChatRoute.set(neighbor))
+    await advance()
+    editor.unmount()
+    await advance()
+    expect(vi.mocked(checkDiscovery).mock.calls).toEqual([[owner], [neighbor]])
+  })
+
+  it.each([false, true])('omits discovery grants for the ambiguous current profile (embedded: %s)', async embedded => {
+    settings(embedded ? 'current' : 'Current', embedded)
+    await waitFor(() => expect(window.document.querySelector('[data-tour="field-timezone"]')).not.toBeNull())
+    expect(screen.queryByRole('switch', { name: /Proactivity/ })).toBeNull()
+    expect(screen.queryByText(feed)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Check site' })).toBeNull()
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
 })
 
 it('does not publish a completed save after its owner editor unmounts', async () => {

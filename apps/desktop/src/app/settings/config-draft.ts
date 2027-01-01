@@ -1,9 +1,10 @@
 import { createContext, type RefObject } from 'react'
 
 import { getHermesConfigRecord, type ProfileScope, saveHermesConfig } from '@/hermes'
+import { holdDiscovery } from '@/store/discovery'
 import type { HermesConfigRecord } from '@/types/hermes'
 
-import { diffConfig, isPlainObject, mergeConfig } from './helpers'
+import { diffConfig, getNested, isPlainObject, mergeConfig } from './helpers'
 
 /** An entry the user removed (Delete), stamped with the draft version that removed it. */
 export interface DraftRemoval {
@@ -28,6 +29,7 @@ export interface ConfigSettingsDraft {
   /** Per owned key with writes queued: the value the latest one asks for (what the page is
    *  heading to), and how many are still open. An edit is compared against it, not the page. */
   ownedIntent: Record<string, { value: unknown; open: number }>
+  discoveryEdit?: { finish: (saved: boolean) => void; queue?: Promise<void> }
   queue: Promise<void>
   /** What imported files set and no save has landed yet: see rebaseOnFile. */
   imported?: HermesConfigRecord
@@ -35,6 +37,36 @@ export interface ConfigSettingsDraft {
 
 /** Same config value (plain JSON data). */
 export const sameConfigValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+const DISCOVERY_GRANTS = ['cron.discovery_feeds', 'cron.proactive', 'memory.memory_enabled', 'memory.user_profile_enabled']
+
+/** Hold from the edit, before debounce or leave cleanup. A revert behind a slow save still counts. */
+export function guardDiscoveryEdit(draft: ConfigSettingsDraft, other: HermesConfigRecord) {
+  const changed = (key: string) => !sameConfigValue(getNested(draft.config, key), getNested(other, key))
+
+  if (!draft.discoveryEdit && DISCOVERY_GRANTS.some(changed)) {
+    draft.discoveryEdit = { finish: holdDiscovery(draft.writeScope) }
+  }
+}
+
+/** The queue swallows write failures after notifying the user. Only savedVersion proves a commit. */
+export function followDiscoverySave(draft: ConfigSettingsDraft) {
+  const { discoveryEdit, queue, version } = draft
+
+  if (!discoveryEdit) {
+    return
+  }
+
+  discoveryEdit.queue = queue
+  void queue.then(() => {
+    const saved = draft.savedVersion === draft.version
+
+    if (draft.discoveryEdit === discoveryEdit && discoveryEdit.queue === queue && (saved || draft.version === version)) {
+      draft.discoveryEdit = undefined
+      discoveryEdit.finish(saved)
+    }
+  })
+}
 
 /** *path* (dotted) is an owned key or lies under one. */
 export function isOwnedPath(ownedKeys: readonly string[], path: readonly string[]): boolean {

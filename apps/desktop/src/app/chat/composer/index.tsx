@@ -56,7 +56,7 @@ import { useTheme } from '@/themes'
 import { type ChatConnectionStatus, composerConnectionUnusable } from '../connection-status'
 
 import { deriveBusySubmitState } from './busy-submit-state'
-import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
+import { ComposerDockGlow, ComposerLanding, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
 import { ComposerTopSlot } from './composer-top-slot'
@@ -1694,7 +1694,14 @@ export const ChatBar = memo(function ChatBar({
           ref={composerDockRef}
           style={composerDockStyle(poppedOut, popoutPosition)}
         >
-          {landing?.above}
+          <ComposerLanding
+            busy={busy}
+            disabled={disabled}
+            hasComposerPayload={hasComposerPayload}
+            landing={landing}
+            offerDraft={draft.offerDraft}
+            poppedOut={poppedOut}
+          />
           {/* Aligned to the composer SURFACE inside its 5px grab margin so both strips share one left edge. */}
           <ComposerAboveStrip
             activeQueueSessionKey={activeQueueSessionKey}

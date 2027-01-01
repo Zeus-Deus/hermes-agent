@@ -11,6 +11,24 @@ from typing import Any, Callable
 import pytest
 
 from agent import auxiliary_client as aux
+from agent.auxiliary_task_config import single_auxiliary_attempt
+from tests.fakes.fake_llm_provider import FakeLLMServer, Text
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_one_shot_grant_is_per_task_and_per_dispatch(stream):
+    with FakeLLMServer(aux=[Text("other"), Text("first"), Text("next")]) as server:
+        def request(task, *, raw=False):
+            return aux.call_llm(task=task, provider="custom", base_url=server.base_url, model="local",
+                                messages=[{"role": "user", "content": "Review the update"}], stream=raw)
+
+        with single_auxiliary_attempt("review", lambda: True):
+            assert request("title_generation").choices[0].message.content == "other"
+            assert request("review").choices[0].message.content == "first"
+            with pytest.raises(aux.AuxiliaryExplicitCancellation):
+                contextvars.copy_context().run(request, "review", raw=stream)
+        assert len(server.aux_requests()) == 2
+        assert request("review").choices[0].message.content == "next"
 
 
 class _BlockingStream:

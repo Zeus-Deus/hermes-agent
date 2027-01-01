@@ -27,6 +27,7 @@ from hermes_cli.web_server_cron import (
 from hermes_cli.web_server_sessions import drop_dead_turn_clock
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
+from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile
 from hermes_time import get_timezone as _get_timezone
 from persistence.authority.bindings import legacy_cron_run_job
 from persistence.conversation.sessions import SessionWindow
@@ -819,6 +820,59 @@ def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None, undo_sessi
 # scale-to-zero wake or gateway restart so a scheduler that honors it spaces its
 # next attempt past the outage instead of burning its retry budget in it.
 _CRON_FIRE_RETRY_AFTER_SECONDS = 60
+
+
+@router.post("/api/cron/discovery/feed")
+async def discovery_feed(body: dict, profile: Optional[str] = None):
+    """Inspect an explicitly submitted public site. Never save a grant on a probe."""
+    from cron.discovery.sites import find_feed  # health: allow PLC0415 -- optional discovery surface
+
+    owner = destructive_profile(profile, "discovery_feed")
+    return {"feed": await config_scoped_to_thread(owner, lambda: find_feed(body.get("url")), named=True)}
+
+
+@router.post("/api/cron/discovery/check")
+async def check_discovery(profile: Optional[str] = None):
+    """Return this profile's one quiet lead. Only configured publishers can be contacted."""
+    from cron.discovery import check  # health: allow PLC0415 -- model and feed modules load only on this surface
+
+    owner = destructive_profile(profile, "check_discovery")
+    lead = await config_scoped_to_thread(owner, check, named=True)
+    return {"lead": lead.preview() if lead else None}
+
+
+@router.get("/api/cron/discovery/{handle}/memory")
+async def discovery_memory(handle: str, profile: Optional[str] = None):
+    """Keep the matched memory out of the landing and the source-open response."""
+    from cron.discovery.service import related_memory  # health: allow PLC0415 -- optional discovery surface
+
+    owner = destructive_profile(profile, "discovery_memory")
+    memory = await config_scoped_to_thread(owner, lambda: related_memory(handle), named=True)
+    if not memory:
+        raise HTTPException(409, "This suggestion is no longer available.")
+    return JSONResponse({"memory": memory}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/cron/discovery/{handle}/source")
+async def discovery_source(handle: str, profile: Optional[str] = None):
+    """Resolve a pressed lead against current permission, never accept a URL from the renderer."""
+    from cron.discovery import current  # health: allow PLC0415 -- optional discovery surface
+
+    owner = destructive_profile(profile, "discovery_source")
+    lead = await config_scoped_to_thread(owner, current, named=True)
+    if not lead or lead.handle != handle:
+        raise HTTPException(409, "This suggestion is no longer available.")
+    return JSONResponse({"url": lead.url}, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/api/cron/discovery/{handle}/dismiss")
+async def dismiss_discovery(handle: str, profile: Optional[str] = None):
+    from cron.discovery import dismiss  # health: allow PLC0415 -- optional discovery surface
+
+    owner = destructive_profile(profile, "dismiss_discovery")
+    if not await config_scoped_to_thread(owner, lambda: dismiss(handle), named=True):
+        raise HTTPException(409, "This suggestion is no longer available.")
+    return {"ok": True}
 
 
 @router.get("/api/cron/jobs")

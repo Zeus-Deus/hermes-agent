@@ -12,6 +12,8 @@ here (they're stdin-driven curses prompts).
 
 from __future__ import annotations
 
+import pytest
+
 from hermes_cli.config import load_config
 from hermes_cli.main_provider_setup import _DELEGATION_TASK_KEY, _delegation_cfg_as_task, _format_aux_current, _reset_aux_to_auto, _save_aux_choice
 
@@ -116,6 +118,89 @@ def test_delegation_cfg_as_task_projection():
     assert _format_aux_current(shaped) == "nous · Hermes-4.5"
     # Non-dict delegation section must not crash
     assert _format_aux_current(_delegation_cfg_as_task({"delegation": "bogus"})) == "auto"
+
+
+def test_auto_proactivity_keeps_effort_independent_of_the_profile_route(tmp_path, monkeypatch):
+    from cron.discovery.routing import resolve_route
+    from hermes_cli import inventory, main_provider_setup as picker
+    from hermes_cli.config import save_config
+
+    _isolate_home(tmp_path, monkeypatch)
+    save_config({"model": {"provider": "custom", "default": "first", "base_url": "https://first.example/v1"}})
+    _save_aux_choice("proactivity", provider="custom", model="old", base_url="https://old.example/v1",
+                     reasoning_effort="high")
+    monkeypatch.setattr(inventory, "build_aux_picker_rows", lambda **kw: [])
+    monkeypatch.setattr(picker, "_prompt_provider_choice", lambda labels, default: 0)
+    steps = iter(("Skip", "low", "Inherit"))
+
+    def pick_effort(title, rows, default):
+        wanted = next(steps)
+        return next(i for i, label in enumerate(rows) if label.startswith(wanted))
+
+    monkeypatch.setattr(picker, "_radiolist", pick_effort)
+    picker._aux_select_for_task("proactivity")
+    cfg = load_config()
+    flag = cfg["auxiliary"]["proactivity"]
+    assert flag["provider"] == "auto" and not flag["model"] and not flag["base_url"]
+    assert flag["reasoning_effort"] == "high"
+    picker._aux_select_for_task("proactivity")
+    cfg = load_config()
+    cfg["model"].update(default="later", base_url="https://later.example/v1")
+    save_config(cfg)
+    route = resolve_route(load_config())
+    assert route and route.slot["model"] == "later" and route.slot["base_url"] == "https://later.example/v1"
+    assert route.reasoning and route.reasoning["effort"] == "low"
+    picker._aux_select_for_task("proactivity")
+    assert not load_config()["auxiliary"]["proactivity"]["reasoning_effort"]
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_proactivity_custom_urls_are_not_named_accounts(tmp_path, monkeypatch, direct):
+    from cron.discovery.routing import resolve_route
+    from hermes_cli import auth, inventory, main_provider_setup as picker, models_pricing
+    from hermes_cli.config import save_config
+
+    _isolate_home(tmp_path, monkeypatch)
+    url = "https://profile.example/v1"
+    save_config({"model": {"provider": "custom", "default": "reader", "base_url": url}})
+    row = {"slug": "custom", "name": "Custom endpoint", "is_user_defined": True,
+           "source": "model-config", "api_url": url, "models": ["reader"]}
+    monkeypatch.setattr(inventory, "build_aux_picker_rows", lambda **kw: [row])
+    monkeypatch.setattr(picker, "_prompt_provider_choice", lambda labels, default: 2 if direct else 1)
+    monkeypatch.setattr(picker, "_prompt_aux_reasoning_effort", lambda *a: "low")
+    monkeypatch.setattr(models_pricing, "get_pricing_for_provider", lambda _: {})
+    monkeypatch.setattr(auth, "_prompt_model_selection", lambda choices, **kw: choices[0])
+    endpoint = "https://direct.example/v1"
+    answers = iter([endpoint, "reader", ""])
+    monkeypatch.setattr(picker, "_ask", lambda *a, **kw: next(answers))
+
+    picker._aux_select_for_task("proactivity")
+    cfg = load_config()
+    task = cfg["auxiliary"]["proactivity"]
+    assert task["provider"] == "custom" and task["base_url"] == (endpoint if direct else "")
+    route = resolve_route(cfg)
+    assert route and route.slot["base_url"] == (endpoint if direct else url)
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_an_empty_model_does_not_replace_a_working_proactivity_route(tmp_path, monkeypatch, capsys, direct):
+    from hermes_cli import main_provider_setup as picker, models_pricing
+
+    _isolate_home(tmp_path, monkeypatch)
+    _save_aux_choice("proactivity", provider="auto", reasoning_effort="low")
+    before = dict(load_config()["auxiliary"]["proactivity"])
+    answers = iter(["https://gateway.example/v1", "", ""] if direct else [""])
+    monkeypatch.setattr(picker, "_ask", lambda *a, **kw: next(answers))
+    monkeypatch.setattr(picker, "_prompt_aux_reasoning_effort", lambda *a: "high")
+    monkeypatch.setattr(models_pricing, "get_pricing_for_provider", lambda _: {})
+
+    if direct:
+        picker._aux_flow_custom_endpoint("proactivity", before)
+    else:
+        picker._aux_flow_provider_model("proactivity", "studio", [])
+
+    assert load_config()["auxiliary"]["proactivity"] == before
+    assert "model is required" in capsys.readouterr().out
 
 
 def test_picker_provider_switch_drops_old_endpoint_credentials(tmp_path, monkeypatch):
